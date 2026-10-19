@@ -458,17 +458,16 @@ checkpoints persist across restarts, so `mn serve` restarts resume where they
 left off. Unshielded balance checks (`mn balance` without `--shielded`) are
 address-scoped and finish in seconds.
 
-**Current pool:** `2f557cf5ff4bb0220abd42669bf63ad73ca5e00bffdf5d5e41acd2a5a1634712`
-(open-faucet build, deployed 2026-10-10 via `pools deploy preprod-open
---network-id preprod --execute`; `DEFAULT_PREPROD_CONTRACT` in
+**Current pool:** `763da12c33dd0e770ecc53c1bad8ac4be4f0ff26bba51050697b73ec7a2a8089`
+(open-faucet build, deployed 2026-10-18 via `pools deploy preprod-open
+--network-id preprod --faucet-open --execute`; `DEFAULT_PREPROD_CONTRACT` in
 `api/src/amm/preprod.ts` points here, so `--network-id preprod` needs no
-`--contract`). Supersedes `4b9ebca3…` (gated-faucet) and `5fceafdf…`
-(abandoned toolchain mismatch).
-**Stale after the faucet-gate change (2026-10-13):** that pool predates the
-`faucetOpen` constructor flag, so
-the repo's recompiled `managed/pool` artifacts no longer match it — redeploy
-(`pools deploy <name> --network-id preprod --faucet-open --execute`, then
-re-seed and update `DEFAULT_PREPROD_CONTRACT`) to use preprod again.
+`--contract`). Supersedes `2f557cf5…` (2026-10-10 — went stale when the
+`faucetOpen` constructor flag landed 2026-10-13; commands against it fail with
+"mismatched verifier keys"), `4b9ebca3…` (gated-faucet), and `5fceafdf…`
+(abandoned toolchain mismatch). **Rule:** after any `pool.compact` or managed
+artifact change, redeploy preprod and re-seed — artifacts and deployment must
+be built from the same source (see docs/runbook.md).
 
 **Wallet:** `mn-amm-agent` (seed in `.spike/`, unshielded
 `mn_addr_preprod1x9cq…`). Check funds: `mn balance --network preprod --wallet

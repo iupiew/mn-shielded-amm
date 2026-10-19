@@ -34,6 +34,7 @@
  * @module
  */
 
+import { execSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -114,7 +115,7 @@ const DEFAULT_VAULT_PATH = `${homedir()}/.mn-amm/preprod-vault.json`;
  * The deployed pool (scripts/preprod-deploy.mjs → .spike/preprod-deploy.json).
  * Re-point after every redeploy (Phase 3 will change it).
  */
-export const DEFAULT_PREPROD_CONTRACT = '2f557cf5ff4bb0220abd42669bf63ad73ca5e00bffdf5d5e41acd2a5a1634712';
+export const DEFAULT_PREPROD_CONTRACT = '763da12c33dd0e770ecc53c1bad8ac4be4f0ff26bba51050697b73ec7a2a8089';
 
 /** ProofStation /check|/prove timeout — the 300 s default is too short for the 19 MB faucet/swap proving keys. */
 const PROOF_TIMEOUT_MS = 900_000;
@@ -231,6 +232,69 @@ const BALANCE_POLL_MS = 5_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+/** Serve log whose "Server ready" line marks a completed startup sync. */
+function serveReadyLog(): string {
+  return process.env.AMM_SERVE_LOG ?? join(homedir(), '.midnight/sync-infra/serve9933.log');
+}
+
+/** Restart the local wallet serve immediately before balancing.
+ *
+ *  The serve's in-memory view of the *global* dust tree only refreshes at
+ *  startup sync (live re-apply of events is unreliable). Any tree event —
+ *  any preprod user's registration or dust generation — between that sync
+ *  and node validation of our fee leg invalidates the dust proof
+ *  (1010 Custom error: 170, InvalidDustSpendProof). Restarting here shrinks
+ *  that window from the minutes spent proving to seconds, and also re-applies
+ *  dust events from txs this instance just submitted (whose DUST inputs stay
+ *  locked, failing balance with "Insufficient funds").
+ *
+ *  Opt out with AMM_SERVE_RESTART=0; override the command with
+ *  AMM_SERVE_RESTART_CMD. Returns after the serve is ready and reconnected,
+ *  or logs why it could not and leaves the existing connection alone.
+ */
+async function restartServeForFreshDust(serve: ServeRpc, serveUrl: string): Promise<void> {
+  const readyCount = (): number => {
+    try {
+      return (readFileSync(serveReadyLog(), 'utf8').match(/Server ready/g) ?? []).length;
+    } catch {
+      return -1;
+    }
+  };
+  const before = readyCount();
+  const cmd = process.env.AMM_SERVE_RESTART_CMD ?? 'systemctl --user restart preprod-serve.service';
+  console.error('[amm:preprod] restarting wallet serve for fresh DUST state (170 guard)', { cmd });
+  try {
+    execSync(cmd, { timeout: 30_000, stdio: 'pipe' });
+  } catch (error) {
+    console.error('[amm:preprod] serve restart command failed — using existing serve state', {
+      error: String(error),
+    });
+    return;
+  }
+  let ready = false;
+  for (let waited = 0; waited < 360_000; waited += 5_000) {
+    await sleep(5_000);
+    if (readyCount() > before) {
+      ready = true;
+      break;
+    }
+  }
+  if (!ready) {
+    console.error('[amm:preprod] serve did not report ready within 360s — reconnecting anyway');
+  }
+  serve.close();
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    try {
+      await serve.connect(serveUrl, 8_000);
+      console.error('[amm:preprod] wallet serve reconnected after restart', { ready });
+      return;
+    } catch {
+      await sleep(2_000);
+    }
+  }
+  console.error('[amm:preprod] wallet serve reconnect failed after restart — sponsor fallback may be needed');
 }
 
 /** ProofStation's own view of in-flight sponsored balance txs (undefined when unreachable). */
@@ -492,11 +556,18 @@ export async function createPreprodAmm(options: PreprodAmmOptions = {}): Promise
 
       // Preferred: wallet serve adds user coin inputs + signs (needed by
       // seed/swap); sponsor /balance-only below cannot fund shielded receives.
-      // A tx this wallet just submitted keeps its DUST UTXOs locked until it
-      // lands and the wallet re-applies its dust events; balance then fails
-      // instantly with "Insufficient funds". Retry through that window rather
-      // than dropping to the sponsor path (which cannot fund shielded receives
+      // Freshness first: the serve's dust-tree view only updates at startup
+      // sync, so restart it here — seconds before balancing — rather than at
+      // step start, where minutes of proving in between earn 1010/170
+      // InvalidDustSpendProof (see restartServeForFreshDust). Then a tx this
+      // wallet just submitted keeps its DUST UTXOs locked until it lands and
+      // the wallet re-applies its dust events; balance then fails instantly
+      // with "Insufficient funds". Retry through that window rather than
+      // dropping to the sponsor path (which cannot fund shielded receives
       // and earns 1010/170 InvalidDustSpendProof when its own dust state is stale).
+      if (serve.connected && process.env.AMM_SERVE_RESTART !== '0') {
+        await restartServeForFreshDust(serve, serveUrl);
+      }
       if (serve.connected) {
         for (let attempt = 1; attempt <= 4; attempt++) {
           const started = Date.now();
@@ -571,10 +642,27 @@ export async function createPreprodAmm(options: PreprodAmmOptions = {}): Promise
           return identifier();
         } catch (error) {
           console.error(`[amm:preprod] serve submit failed after ${Date.now() - started}ms`, error);
-          // Only fall back when the connection itself dropped before the node
-          // saw the tx — otherwise a retry could double-submit.
-          if (serve.connected) throw error;
-          console.error('[amm:preprod] serve dropped — submitting balanced tx via node RPC');
+          // Serve only reports a generic failure, and the tx may have been
+          // accepted anyway (or dropped after reaching the node). Give the
+          // network a beat, then resubmit the same balanced tx through the
+          // node RPC, where the raw rejection code is visible: while the
+          // first attempt is still pending a duplicate submit is harmless,
+          // and after it lands the node answers 193/182 ("intent already
+          // exists") — both mean the original submit went through
+          // (1010 runbook, Remediation 2).
+          console.error('[amm:preprod] resubmitting balanced tx via node RPC (raw codes visible)');
+          await sleep(20_000);
+          try {
+            return await submit(tx);
+          } catch (retryError) {
+            const text = String(retryError);
+            if (/Custom error: (182|193)\b|already exist/i.test(text)) {
+              console.error('[amm:preprod] node says intent already exists — first submit landed; treating as success');
+              return identifier();
+            }
+            console.error('[amm:preprod] node resubmit rejected', retryError);
+            throw retryError;
+          }
         }
       }
       return submit(tx);

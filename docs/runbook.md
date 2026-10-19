@@ -1,0 +1,173 @@
+# Runbook — operational procedures (exercised 2026-10-18/19)
+
+Companion to `docs/HANDOFF.md` (orientation) — this file is the how-to for
+recovery and recurring ops. Redact addresses/keys when pasting output anywhere.
+
+## Preflight (before any preprod E2E run)
+
+```bash
+./scripts/preflight.sh        # exit 0 required; 8 checks, ~1-3 min
+```
+
+Checks: single listener on `:9933` + single `serve-loop` holding its
+`flock` (`~/.midnight/sync-infra/serve-loop.lock`), proof-server `200` on
+`:6300`, preprod tip lag < 120 s (via Blockfrost when `.env` has the key),
+wallet synced with NIGHT > 0, dust registered with balance > 0, no duplicate
+opencode sessions. Transient failures right after a serve restart are known —
+re-run once; two identical failures = stop and diagnose.
+
+## Stale indexer → `InvalidDustSpendProof` (localnet)
+
+Cause: the local indexer container stores its chain data in the container
+layer (no volume). After a chain restart it can keep serving the OLD tip;
+declared dust-spend times fall back to the indexer's block timestamp, so
+spends fail proof validation against the new chain.
+
+1. Confirm: `curl -s -H 'content-type: application/json' -d
+   '{"query":"{block{height timestamp}}"}' http://127.0.0.1:8088/api/v4/graphql`
+   — compare `timestamp` (ms) with `date +%s000`. Old-chain epoch ≈ 1792196058000
+   (2026-10-17T00:14Z) is the known bad tip.
+2. Recreate and wait: `docker compose -f ~/.midnight/localnet/compose.yml up
+   -d --no-deps --force-recreate indexer`, then poll the query until lag
+   < 60 s.
+
+## Phantom dust cache
+
+Symptom: `mn dust status --no-cache` reports `registered=no` /
+`registered_utxos=0` while the serve happily spends from "owned" coins, or
+spends fail with invalid indices.
+
+```bash
+mn dust status --no-cache --network <net> --wallet <w>     # ground truth
+mv ~/.midnight/cache/undeployed/dust-<id>-*.json /tmp/     # park stale caches
+kill <serve master pid> && kill <serve worker pid>         # explicit PIDs only
+# restart the serve (serve-loop respawns; or start manually), then:
+mn dust register --network <net> --wallet <w>
+```
+
+Never `pkill -f "mn serve --port …"` — the pattern matches the caller's own
+command line and has killed the operator's shell tooling.
+
+## Proof-server OOM / wedged proving (localnet)
+
+- Budget: one proof ≈ 1.5 GB peak; host has no swap. Compose already runs
+  `midnight-proof-server --num-workers 1` — do not raise concurrency on this
+  host. Check `free -m` before launching long E2E runs; kill stray heavy
+  processes only with user approval.
+- Symptom: RPC timeouts mid-prove, `docker inspect proof-server` shows a
+  climbing `RestartCount`, RSS at multi-GB with `pcpu` ~0.
+- Recovery: `docker restart proof-server` — state is transient, no data loss.
+  In-flight proofs fail with connection errors; re-run the failed step.
+- Note: after a restart-policy recycle, `State.OOMKilled` reads `false` — use
+  `RestartCount` + RSS history, not `OOMKilled`, to confirm OOM.
+- **Preprod add-liquidity (2026-10-19):** the 76.7MB `addLiquidity.prover`
+  crashes the server at a variable 74-440 s into the prove (attempts at
+  294-400 s on attempt 13, 358-440 s on attempt 11) even with ~3.8 G available
+  and swap 0 — it has never completed on this host. Small circuits
+  (faucet/seed, 19.5MB) are green every run. `withProveRetry` exhausts its
+  3 attempts with `FetchError: socket hang up`. Do NOT re-run the harness
+  hoping for a different outcome (twice-same-cause rule) — the fix options
+  (free RAM, measure the real peak with an instrumented prove, add swap,
+  or a hosted 1am `/prove` without the CF ~140 s 524 cap) are parked.
+
+## Duplicate serve / duplicate serve-loop
+
+Symptom: `EADDRINUSE` in `serve9933.log`, two `mn serve` pairs, corrupted
+wallet caches, requests that connect but never get answered.
+
+Prevention (now automated): `serve-loop.sh` takes `flock -n` on
+`~/.midnight/sync-infra/serve-loop.lock`, writes `serve-loop.pid`, and exits
+if another loop holds the lock. Preflight asserts one listener + one loop.
+
+Manual recovery: list matches with `ss -ltnp | grep 9933` and `pgrep -af
+'serve --port 9933'`; kill the extra pair by explicit PID, keep the loop-managed
+one, then re-run preflight.
+
+## Preprod: contract/artifact drift ("mismatched verifier keys")
+
+Symptom: every command against a deployed preprod pool fails
+`INTERNAL: Following operations: <circuit>, are undefined or have mismatched
+verifier keys for contract state …` (can also look like a hang when combined
+with a wedged proof-server).
+
+Cause: the deployed instance and `contract/managed/pool` were built from
+different `pool.compact` sources (e.g. the 2026-10-13 faucet-gate/pause
+changes after the 2026-10-10 deploy). The SDK checks every verifier key at
+load time, so nothing works — not even `quote`.
+
+Recovery (user-gated; creates a new contract id):
+
+```bash
+cp pools.json /tmp/opencode/pools.json.bak-$(date -u +%Y%m%dT%H%M%SZ)
+cp .spike/preprod-deploy.json /tmp/opencode/              # backup deploy state
+npx mn-amm pools deploy preprod-open --network-id preprod --faucet-open --execute
+# registry entry is overwritten by name; then:
+#   - update DEFAULT_PREPROD_CONTRACT (api/src/amm/preprod.ts)
+#   - update README "Current pool" + ui/src/lib/config.ts + ui/public/pools.json
+#   - re-run preflight + quote, then the E2E harness (re-seed from scratch)
+```
+
+**Rule:** any `pool.compact` or managed-artifact change ⇒ redeploy preprod
+before touching it again.
+
+## Preprod endpoints (Blockfrost)
+
+Midnight-hosted preprod indexer/RPC were decommissioned 2026-10-09. Code and
+preflight resolve Blockfrost from `BLOCKFROST_PROJECT_ID` (env or gitignored
+repo-root `.env`). GraphQL differences vs the old indexer: latest block is
+`{block{height timestamp}}`; `offset` is a oneof input (`{hash}` | `{height}`),
+not an int. The legacy URLs still answer — with a decommission notice.
+
+## Diagnosing a preprod submit rejection (raw error codes)
+
+serve hides the node's `1010 Custom error: N` (see HANDOFF failure mode 8).
+To get the raw code for a failed step:
+
+1. Read the declared TTL first: `grep -nE "segments|ttl:" ~/.midnight/sync-infra/e2e-<step>.err`
+   — if the probe runs after `ttl:` has passed, the resubmit answers a
+   spurious 182; the original failure was something else.
+2. Resubmit the saved balanced tx from a probe script **at the repo root**
+   (bare `@polkadot/api` import fails elsewhere): connect
+   `wss://rpc.preprod.midnight.network`, `api.tx.midnight.sendMnTransaction(<hex>)`,
+   print the error. Delete the probe file afterwards — never commit it.
+3. Decode: 170 = stale DUST view (restart serve, rebuild, resubmit);
+   182 = TTL expired/too-far or intent exists; 193 = intent already landed →
+   treat as success; 196 = DUST double-spend. Full table:
+   `docs.midnight.network` → Nodes → Error codes + the 1010 runbook.
+
+The API already retries once: `submitTx` failure → 20 s wait → node-RPC
+resubmit, treating 182/193 on the resubmit as landed (proven attempt 13).
+
+## Running the 12-step preprod harness (Leg B)
+
+```bash
+./scripts/preflight.sh && npx mn-amm --pool preprod-open --network-id preprod quote AtoB 1000 --json
+./scripts/run-m8-preprod.sh        # background; log in logs/m8-preprod-<ts>.log
+tail -f logs/m8-preprod-*.log      # poll; success marker = ALLDONE
+```
+
+The wrapper exports `AMM_PROOF_URL` (the harness still sets the stale
+`AMM_PROOF_SERVER` name, which our code ignores). Step outputs land in
+`~/.midnight/sync-infra/e2e-*.json`; verify by mtime (older files are from
+previous attempts — a 0-byte file is a failed step, `set -e` aborts the rest).
+Steps 2-7 take minutes each (real proving).
+
+**Status 2026-10-19 (attempt 13): steps 1-5 green, parked at step 6**
+(add-liquidity prove OOM — see Proof-server section above). The full-green
+run is parked by user decision; the green path (state, faucet, seed, swap)
+is what the UI/TUI MVP demos. Step 3 legitimately answers `ALREADY_SEEDED`
+(pool is seeded; harness tolerates it and references
+`e2e-attempt11/e2e-seed.json`). `pool-state` init (keys + wallet sync) takes
+~1-3.5 min — no step timeout, just slow.
+
+## Wallet ops (localnet + preprod)
+
+```bash
+mn airdrop 1000 --wallet <w> --network <net>        # localnet/testnet faucet
+mn dust register --network <net> --wallet <w>       # after every airdrop/chain reset
+mn balance --network preprod --wallet <w> --shielded
+```
+
+Localnet serves: owner `ws://127.0.0.1:9932` (`devnet-main`), agent
+`ws://127.0.0.1:9934` (`mn-amm-agent`); preprod agent serve `:9933`. Always set
+`AMM_SERVE_URL` for preprod — the CLI defaults to `:9932`.

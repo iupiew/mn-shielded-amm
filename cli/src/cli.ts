@@ -39,9 +39,10 @@ Commands:
   swap <side> <amount>           quote + coin plan; add --execute to submit
   faucet [--amount-a N] [--amount-b N]
                                  mint devnet coins; add --execute to submit
-  seed --mint [--amount-a N --amount-b N]
-                                  faucet then seed the pool (mints initial LP
-                                  supply, default floor(sqrt(a*b))); --execute
+  seed [--mint] [--amount-a N --amount-b N]
+                                  seed the pool with faucet coins already in
+                                  the wallet (--mint also mints inline first);
+                                  initial LP default floor(sqrt(a*b)); --execute
                                   to submit
   pause | unpause                 admin pause control; add --execute to submit
   add-liquidity <amountA> <amountB>
@@ -187,6 +188,11 @@ async function parseContract(flags: Flags, defaultAddress?: string): Promise<str
 
 function bytesToHex(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('hex');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.startsWith('0x') ? hex.slice(2) : hex;
+  return Uint8Array.from(clean.match(/.{2}/g) ?? [], (byte) => parseInt(byte, 16));
 }
 
 interface RawCoin {
@@ -534,18 +540,16 @@ async function main(): Promise<number> {
     }
 
     case 'seed': {
-      if (!flags.has('mint')) {
-        throw new UsageError('seed: the CLI supports only "seed --mint" (faucet then seed); use api/ directly for custom coin pairs');
-      }
       const amountA = parseUint('--amount-a', flagStr(flags, 'amount-a') ?? '1000000');
       const amountB = parseUint('--amount-b', flagStr(flags, 'amount-b') ?? '1000000');
       const initialLpOption = flagStr(flags, 'initial-lp') !== undefined
         ? parseUint('initial-lp', flagStr(flags, 'initial-lp'))
         : undefined;
       const execute = flags.has('execute');
+      const mint = flags.has('mint');
       const { api, close } = await connect();
       try {
-        // Guard before the faucet: seeding an already-seeded pool used to mint
+        // Guard before any mint: seeding an already-seeded pool used to mint
         // coins and then fail the circuit assert ("AMM: pool already seeded").
         const state = await api.poolState();
         if (state.seeded) {
@@ -558,20 +562,44 @@ async function main(): Promise<number> {
             command,
             contract,
             dryRun: true,
-            executeHint: `add --execute to submit: faucet(${amountA},${amountB}) then seed`,
+            executeHint: mint
+              ? `add --execute to submit: faucet(${amountA},${amountB}) then seed`
+              : 'add --execute to seed with faucet coins already in the wallet',
             paused,
-            wouldMint: { amountA, amountB },
+            ...(mint ? { wouldMint: { amountA, amountB } } : {}),
             initialLp: initialLpOption ?? floorSqrtApprox(amountA * amountB),
           });
           return 0;
         }
-        const [coinA, coinB] = await api.faucet({ amountA, amountB });
+        // The inline faucet→seed pair is avoided on purpose: a wallet tx's
+        // DUST inputs stay locked until a serve restart re-applies them
+        // ("Insufficient funds"), and no restart can happen mid-command. The
+        // harness mints in its own step and restarts the serve before this
+        // single-tx path.
+        let coinA: RawCoin;
+        let coinB: RawCoin;
+        if (mint) {
+          [coinA, coinB] = await api.faucet({ amountA, amountB });
+        } else {
+          const balance = await api.balance();
+          const availableA = balance.coinA.find((c) => c.value >= BigInt(amountA));
+          const availableB = balance.coinB.find((c) => c.value >= BigInt(amountB));
+          if (!availableA || !availableB) {
+            throw new UsageError(
+              `seed: wallet needs coinA>=${amountA} and coinB>=${amountB} (run faucet --execute first)`,
+            );
+          }
+          coinA = { nonce: hexToBytes(availableA.nonceHex), color: hexToBytes(availableA.colorHex), value: availableA.value };
+          coinB = { nonce: hexToBytes(availableB.nonceHex), color: hexToBytes(availableB.colorHex), value: availableB.value };
+        }
         const { txId, lpCoin, initialLp } = await api.seed(coinA, coinB, { initialLp: initialLpOption });
         emit(json, {
           command,
           contract,
           seedTxId: txId,
-          minted: { coinA: fmtCoin(coinA), coinB: fmtCoin(coinB) },
+          ...(mint
+            ? { minted: { coinA: fmtCoin(coinA), coinB: fmtCoin(coinB) } }
+            : { deposited: { coinA: fmtCoin(coinA), coinB: fmtCoin(coinB) } }),
           initialLp,
           lpCoin: fmtCoin(lpCoin),
         });

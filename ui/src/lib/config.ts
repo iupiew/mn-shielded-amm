@@ -9,7 +9,7 @@
 /** Deployed pool contract on preprod (scripts/preprod-deploy.mjs → .spike/preprod-deploy.json). */
 export const CONTRACT_ADDRESS =
   (import.meta.env.VITE_MN_CONTRACT_ADDRESS as string | undefined) ||
-  '2f557cf5ff4bb0220abd42669bf63ad73ca5e00bffdf5d5e41acd2a5a1634712';
+  '763da12c33dd0e770ecc53c1bad8ac4be4f0ff26bba51050697b73ec7a2a8089';
 
 export const NETWORK_ID = 'preprod';
 
