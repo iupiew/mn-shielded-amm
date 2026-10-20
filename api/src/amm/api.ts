@@ -21,10 +21,11 @@ import {
   queryLedgerState,
   StateValue,
   type ContractAddress,
+  type ContractState,
 } from '@midnight-ntwrk/midnight-js-protocol/compact-runtime';
 import { findDeployedContract } from '@midnight-ntwrk/midnight-js-contracts';
 import { type Logger } from 'pino';
-import { defer, firstValueFrom, from, map, type Observable, switchMap } from 'rxjs';
+import { defer, firstValueFrom, from, map, type Observable, switchMap, timeout } from 'rxjs';
 import * as Pool from '../../../contract/managed/pool/contract/index.js';
 import {
   type AddLiquidityOptions,
@@ -66,6 +67,8 @@ const DEFAULT_FAUCET_AMOUNT = 1000000n;
  */
 const SWAP_COIN_ATTEMPTS = 6;
 const SWAP_COIN_RETRY_DELAY_MS = 10000;
+/** Cap for a single indexer contract-state read (EmptyError/hang guard). */
+const STATE_READ_TIMEOUT_MS = 30000;
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -280,9 +283,7 @@ export class AmmApi {
    */
   async poolState(): Promise<PoolState> {
     const colors = await this.colors();
-    const contractState = await firstValueFrom(
-      this.providers.publicDataProvider.contractStateObservable(this.contractAddress, { type: 'latest' }),
-    );
+    const contractState = await this.readContractState('poolState');
     return derivePoolState(contractState.data, colors);
   }
 
@@ -299,10 +300,31 @@ export class AmmApi {
 
   /** Pause flag — read from contract state (no proving, no transaction). */
   async isPaused(): Promise<boolean> {
-    const contractState = await firstValueFrom(
-      this.providers.publicDataProvider.contractStateObservable(this.contractAddress, { type: 'latest' }),
-    );
+    const contractState = await this.readContractState('isPaused');
     return pausedFromState(contractState.data);
+  }
+
+  /**
+   * Read the latest contract ledger state from the indexer.
+   *
+   * The raw observable can complete without emitting (rxjs throws a bare
+   * `EmptyError: no elements in sequence`) or hang on a wedged indexer WS —
+   * wrap it with a timeout and re-map both cases to a descriptive AmmError.
+   */
+  private async readContractState(context: string): Promise<ContractState> {
+    try {
+      return await firstValueFrom(
+        this.providers.publicDataProvider
+          .contractStateObservable(this.contractAddress, { type: 'latest' })
+          .pipe(timeout(STATE_READ_TIMEOUT_MS)),
+      );
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new AmmError(
+        'READ_TIMEOUT',
+        `indexer state read failed (${context}): ${detail} — indexer may be syncing or the WS dropped; retry shortly`,
+      );
+    }
   }
 
   /** Wallet coins split by pool color (A/B/LP), plus totals and untouched other-color coins. */

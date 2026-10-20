@@ -1,0 +1,24 @@
+{
+  "name": "mn-amm-tui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Terminal UI over the AMM api/ (MVP green path: pool, quote, faucet, swap)",
+  "license": "Apache-2.0",
+  "bin": {
+    "mn-amm-tui": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "ink": "7.1.1",
+    "mn-amm-api": "*",
+    "react": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.1",
+    "@types/react": "^19.2.0"
+  }
+}

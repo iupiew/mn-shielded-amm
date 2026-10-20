@@ -1,8 +1,9 @@
-# HANDOFF — mn-amm (verified 2026-10-19)
+# HANDOFF — mn-amm (verified 2026-10-20)
 
 Single source of orientation for this repo. Everything here was checked against
-code or live state on 2026-10-18; live-state items re-verified 2026-10-19
-(preprod attempt 13). Anything not re-verified is marked **UNVERIFIED**.
+code or live state on 2026-10-18; live-state items re-verified 2026-10-19/20
+(preprod attempt 13, TUI live pass). Anything not re-verified is marked
+**UNVERIFIED**.
 Never paste seeds/keys/full addresses into docs — redact to
 `<first8>…`.
 
@@ -18,11 +19,15 @@ Never paste seeds/keys/full addresses into docs — redact to
 
 ## Strategy runner / agents
 
-**None yet.** No `runner/` workspace, no `band-rebalance`, no `noise-trader`
-(grep-verified 2026-10-18). Policy guard + MCP are the current agent surface:
-an agent is a wallet + `AMM_POLICY_FILE` + (optionally) the MCP server.
-`runner/` is **parked** (MVP pivot 2026-10-19: UI + TUI first; the TUI drives
-`api/` directly, no event bus).
+**None yet.** No runner workspace, no strategies (grep-verified 2026-10-20).
+Policy guard + MCP are the current agent surface: an agent is a wallet +
+`AMM_POLICY_FILE` + (optionally) the MCP server. **Approved roadmap
+2026-10-20**: P1 history core (`api/src/amm/history.ts`) → P2 UI Chart tab →
+P3 TUI mirror (Liquidity + Chart panes) → P4 `agents/` workspace (scripted
+bots: market-maker, mean-reversion, random baseline) → P5 localnet demo
+(fresh pool deploy, mint+seed, agents trade toward take-profit, chart view).
+Sandbox = localnet docker (free airdrop funding per wallet); preprod stays
+manual-NIGHT-per-wallet (no faucet).
 
 ## Policy guard (what it does today)
 
@@ -41,13 +46,14 @@ an agent is a wallet + `AMM_POLICY_FILE` + (optionally) the MCP server.
 
 ## Pinned versions (verified 2026-10-18)
 
-- Node v24.21.0 (fnm), npm workspaces (`contract, api, ui, cli, mcp-server`).
+- Node v24.21.0 (fnm), npm workspaces (`contract, api, ui, cli, tui,
+  mcp-server`).
 - `@midnight-ntwrk/midnight-js-*` 4.1.1, `ledger-v8` 8.1.0,
   `compact-runtime` 0.16.0, `compact-js` 2.5.1.
 - `compact` CLI 0.5.2, `mn` CLI 0.5.2.
-- TUI candidate (not yet chosen): `ink` 8.0.0 (maintained, Node ≥22, React ≥19).
-  `blessed`/`neo-blessed`/`blessed-contrib` are unmaintained since 2022 —
-  Node 24 compat UNVERIFIED.
+- TUI: `ink` 7.1.1 (react 19.2.7) — chosen 2026-10-20 (ink 8 pulls react
+  19.2.x anyway; 7.1.1 is what's verified live). `blessed` family
+  unmaintained since 2022.
 
 ## What is proven (live-tested)
 
@@ -74,9 +80,22 @@ an agent is a wallet + `AMM_POLICY_FILE` + (optionally) the MCP server.
 
 ## What is stubbed / missing
 
-- Strategy runner (parked — MVP pivot 2026-10-19, see above).
-- TUI (next: design doc → user approval gate → build in `tui/`; `ui/` is the
-  browser dashboard, unrelated).
+- Strategy runner — replaced by the roadmap above (agents/ workspace, P4).
+- **TUI built** (2026-10-20, `tui/` workspace, ink 7.1.1): dashboard, swap,
+  mint, activity panes; live-verified on preprod — real data, exact quote,
+  on-chain mint (3m40s), error path survived, clean exit. Liquidity + Chart
+  panes are the P3 mirror work. Known fixed bugs: React-19 JSX namespace,
+  ink `key.shift` (not `shiftTab`), multi-char digit input, stale-quote race
+  (sequence guard).
+- Preprod swap landing — **blocked by indexer-observable completion**: after
+  the 05:06Z serve restart, two swap attempts died pre-prove with a bare
+  rxjs `EmptyError: no elements in sequence` (`firstValueFrom` on
+  `contractStateObservable` completing empty; 60-93s, no serve RPC). Root
+  cause inside indexer-WS reconnect behavior; now surfaced as
+  `AmmError READ_TIMEOUT` with context (api.ts `readContractState`, 30s
+  cap). Mint proves the submit path end-to-end. Earlier swap failures in the
+  same session: OOM-killed prover (RAM), then `1010 Custom 103` =
+  `Invalid.Zswap` (stale wallet state pre-restart) + `1012` ban.
 - Preprod full 12-step green: **parked at step 6** — the add-liquidity prove
   (76.7MB prover) OOM-kills the proof-server (2 occurrences: attempts 11 + 13,
   2026-10-19). Green path (steps 1-5) is stable.
@@ -147,6 +166,15 @@ an agent is a wallet + `AMM_POLICY_FILE` + (optionally) the MCP server.
    dump in the step `.err`) has passed yields a spurious 182. `submitTx` now
    retries once via node RPC after 20 s and treats 182/193 on the resubmit as
    landed — proven live on attempt 13.
+9. **Indexer observable completes empty (rxjs EmptyError).** After a serve
+   restart, `contractStateObservable(…, {type:'latest'})` can complete
+   without emitting — `firstValueFrom` then throws a bare
+   `EmptyError: no elements in sequence` (hit twice on preprod swaps
+   2026-10-20, pre-prove, 60-93s in, no serve RPC). Watch for it around
+   restarts/sync. `poolState`/`isPaused` now route through
+   `readContractState` (30s timeout → `AmmError('READ_TIMEOUT')` with
+   context); raw `firstValueFrom` on that observable elsewhere (e.g.
+   `state$` subscribers) is still exposed.
 
 ## Key commands
 

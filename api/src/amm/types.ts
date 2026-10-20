@@ -206,6 +206,7 @@ export type AmmErrorCode =
   | 'INSUFFICIENT_COIN'
   | 'PAUSED'
   | 'POLICY_DENIED'
+  | 'READ_TIMEOUT'
   | 'NOT_IMPLEMENTED';
 
 /**

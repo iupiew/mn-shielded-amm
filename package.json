@@ -8,6 +8,7 @@
     "api",
     "ui",
     "cli",
+    "tui",
     "mcp-server"
   ],
   "scripts": {
