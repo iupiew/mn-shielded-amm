@@ -307,22 +307,28 @@ export class AmmApi {
   /**
    * Read the latest contract ledger state from the indexer.
    *
-   * The raw observable can complete without emitting (rxjs throws a bare
-   * `EmptyError: no elements in sequence`) or hang on a wedged indexer WS —
-   * wrap it with a timeout and re-map both cases to a descriptive AmmError.
+   * Uses the provider's plain HTTP `queryContractState` — the
+   * `contractStateObservable({type:'latest'})` path waits for the NEXT
+   * contract tx to land, which never happens on a quiet pool (it just
+   * 30s-timeouts, the old localnet demo failure). Wrap with a timeout in
+   * case the indexer HTTP itself wedges.
    */
   private async readContractState(context: string): Promise<ContractState> {
     try {
       return await firstValueFrom(
-        this.providers.publicDataProvider
-          .contractStateObservable(this.contractAddress, { type: 'latest' })
-          .pipe(timeout(STATE_READ_TIMEOUT_MS)),
+        from(this.providers.publicDataProvider.queryContractState(this.contractAddress)).pipe(
+          map((state) => {
+            if (!state) throw new Error('contract state missing (not deployed on this indexer?)');
+            return state;
+          }),
+          timeout(STATE_READ_TIMEOUT_MS),
+        ),
       );
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new AmmError(
         'READ_TIMEOUT',
-        `indexer state read failed (${context}): ${detail} — indexer may be syncing or the WS dropped; retry shortly`,
+        `indexer state read failed (${context}): ${detail} — indexer may be syncing or unreachable; retry shortly`,
       );
     }
   }

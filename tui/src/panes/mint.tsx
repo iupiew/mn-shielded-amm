@@ -33,7 +33,7 @@ export function MintPane({ amountStr, paused, seeded }: MintPaneProps): JSX.Elem
           <Text color={seeded ? 'green' : 'yellow'} bold>
             {seeded ? 'SEEDED' : 'NOT SEEDED'}
           </Text>
-          {seeded ? ' — add/remove liquidity is out of MVP scope' : ' — seed via the CLI (mn-amm seed --execute)'}
+          {seeded ? ' — liquidity is on the liquidity pane (l)' : ' — seed via the CLI (mn-amm pools seed --execute)'}
         </Text>
       </Box>
       <Box marginTop={1}>

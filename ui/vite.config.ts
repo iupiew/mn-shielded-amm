@@ -1,7 +1,42 @@
-import { defineConfig } from 'vite';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import wasm from 'vite-plugin-wasm';
 import topLevelAwait from 'vite-plugin-top-level-await';
+
+/**
+ * Dev-only: serve the shared JSONL history written by PriceSampler/TradeJournal
+ * (repo-root `history/`) at `/history/<file>.jsonl`, so the Chart tab can poll
+ * it without a backend. Prod builds don't include this — the demo runs dev.
+ */
+function historyDevServer(repoRoot: string): Plugin {
+  const allowed = new Set(['pool.jsonl', 'trades.jsonl']);
+  return {
+    name: 'amm-history-dev-server',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/history', (req, res) => {
+        const name = (req.url ?? '').split('?')[0]?.replace(/^\//, '') ?? '';
+        if (!allowed.has(name)) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        void readFile(join(repoRoot, 'history', name), 'utf8').then(
+          (text) => {
+            res.setHeader('Content-Type', 'application/x-ndjson');
+            res.end(text);
+          },
+          () => {
+            res.statusCode = 404;
+            res.end();
+          },
+        );
+      });
+    },
+  };
+}
 
 export default defineConfig({
   cacheDir: './.vite',
@@ -27,6 +62,7 @@ export default defineConfig({
   plugins: [
     react(),
     wasm(),
+    historyDevServer(new URL('..', import.meta.url).pathname),
     topLevelAwait({
       promiseExportName: '__tla',
       promiseImportName: (i) => `__tla_${i}`,

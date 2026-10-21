@@ -716,3 +716,8 @@ button.chip {
   font-weight: 600;
   font-size: 14.5px;
 }
+
+.badge-dim {
+  background: rgba(139, 155, 176, 0.12);
+  color: var(--dim);
+}

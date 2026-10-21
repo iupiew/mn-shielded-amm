@@ -14,7 +14,7 @@
  * @module
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -63,6 +63,31 @@ export function syncWalletCache(wallet = DEFAULT_WALLET, opts: SyncWalletCacheOp
   spawnSync('midnight-wallet-cli', args, {
     encoding: 'utf8',
     timeout: opts.shieldedSync ? SHIELDED_SYNC_TIMEOUT_MS : PLAIN_SYNC_TIMEOUT_MS,
+  });
+}
+
+/**
+ * Non-blocking twin of {@link syncWalletCache}: same spawn, but returns a
+ * promise so long-running tick loops (agents) can await a refresh without
+ * freezing the event loop the way spawnSync does (~10s per call × N agents
+ * starved the localnet demo's tick loop past its run window). Errors are
+ * swallowed like the sync variant — callers fall back to the existing cache.
+ */
+export function syncWalletCacheAsync(wallet = DEFAULT_WALLET, opts: SyncWalletCacheOptions = {}): Promise<void> {
+  const args = ['balance', '--json', '--wallet', wallet];
+  if (opts.networkId) args.push('--network', opts.networkId);
+  if (opts.shieldedSync) args.push('--shielded', '--force-shielded');
+  return new Promise((resolve) => {
+    const child = spawn('midnight-wallet-cli', args, { stdio: ['ignore', 'ignore', 'ignore'] });
+    const timer = setTimeout(() => child.kill('SIGKILL'), opts.shieldedSync ? SHIELDED_SYNC_TIMEOUT_MS : PLAIN_SYNC_TIMEOUT_MS);
+    child.on('close', () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      resolve();
+    });
   });
 }
 

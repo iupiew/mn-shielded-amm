@@ -1,0 +1,20 @@
+{
+  "name": "mn-amm-agents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "demo": "npm run build && node dist/index.js demo"
+  },
+  "dependencies": {
+    "mn-amm-api": "*"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.1",
+    "vitest": "4.1.11"
+  },
+  "license": "Apache-2.0"
+}

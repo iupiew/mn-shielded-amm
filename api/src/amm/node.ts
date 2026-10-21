@@ -27,12 +27,12 @@ import * as PoolContract from '../../../contract/managed/pool/contract/index.js'
 import { createPoolPrivateState, witnesses } from '../../../contract/src/witnesses.js';
 import { AmmApi } from './api.js';
 import { ServeRpc } from './serve-rpc.js';
-import { DEFAULT_WALLET, readWalletCoins, shieldedSyncRequired, syncWalletCache } from './wallet-cache.js';
+import { DEFAULT_WALLET, readWalletCoins, shieldedSyncRequired, syncWalletCache, syncWalletCacheAsync } from './wallet-cache.js';
 import { type CoinSource, type PoolProviders, poolPrivateStateKey } from './types.js';
 import type { PolicyGuard } from '../policy/index.js';
 import { createFilePolicyGuard } from '../policy/file-guard.js';
 
-export { shieldedSyncRequired, syncWalletCache } from './wallet-cache.js';
+export { shieldedSyncRequired, syncWalletCache, syncWalletCacheAsync } from './wallet-cache.js';
 
 /**
  * Default localnet serve. Override per call via `options.serveUrl`, or
@@ -133,6 +133,16 @@ export async function createNodeAmm(options: NodeAmmOptions): Promise<NodeAmm> {
     const zkConfigProvider = new NodeZkConfigProvider(managedDir);
     const providers = {
       privateStateProvider: levelPrivateStateProvider({
+        // classic-level takes an EXCLUSIVE directory lock and withSubLevel
+        // opens/closes on every op — multiple in-process instances sharing the
+        // default 'midnight-level-db' dir race it (LEVEL_LOCKED → "Database
+        // failed to open") when agents submit concurrently. The sublevel name
+        // (privateStateId) does NOT isolate the directory, so give each
+        // suffixed instance its own; the default (no suffix) keeps the
+        // historical dir so existing private state stays reachable. (Omit the
+        // key entirely when unsuffixed — an explicit undefined would override
+        // the provider's default via object spread.)
+        ...(storeSuffix ? { midnightDbName: `midnight-level-db${storeSuffix}` } : {}),
         privateStateStoreName: privateStateId,
         privateStoragePasswordProvider: () => Promise.resolve(PRIVATE_STORAGE_PASSWORD),
         accountId: 'mn-contract-runner',

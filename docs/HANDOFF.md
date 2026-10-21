@@ -19,15 +19,35 @@ Never paste seeds/keys/full addresses into docs — redact to
 
 ## Strategy runner / agents
 
-**None yet.** No runner workspace, no strategies (grep-verified 2026-10-20).
-Policy guard + MCP are the current agent surface: an agent is a wallet +
-`AMM_POLICY_FILE` + (optionally) the MCP server. **Approved roadmap
-2026-10-20**: P1 history core (`api/src/amm/history.ts`) → P2 UI Chart tab →
-P3 TUI mirror (Liquidity + Chart panes) → P4 `agents/` workspace (scripted
-bots: market-maker, mean-reversion, random baseline) → P5 localnet demo
-(fresh pool deploy, mint+seed, agents trade toward take-profit, chart view).
-Sandbox = localnet docker (free airdrop funding per wallet); preprod stays
-manual-NIGHT-per-wallet (no faucet).
+**Done (P1–P5, 2026-10-20).** `agents/` workspace: `strategies.ts` (pure
+decisions: market-maker 25k clips ±0.4% band, mean-reversion 80k clips ±1%,
+random baseline p=0.35 clip≤40k; `maybeFaucet` only when both sides <100k),
+`funding.ts` (per-agent wallets + own `mn serve --approve-all` on :9950+i,
+airdrop skipped when funded ≥100 NIGHT, dust skipped when registered),
+`runner.ts` (AgentRunner tick loop: read → maybeFaucet → decide → swap →
+journal + net-worth sample; `syncWallet: false` + async wallet-cache refresh
+after each action — never spawnSync in the tick loop), `index.ts` demo
+orchestration. 14 agent tests green. Policy guard + MCP remain the
+programmatic agent surface. Demo: `npm run demo -w agents` (see
+`docs/demo.md` — fresh deploy or `AMM_CONTRACT` reuse; results in
+`history/agents/results.json`; PnL% + vs-random baseline table).
+
+**Roadmap status** (approved 2026-10-20): P1 history core ✅ (`api/src/amm/history.ts` PriceSampler +
+TradeJournal + `history-core.ts` parsers, 61 api tests green) → P2 UI Chart
+tab ✅ (5th tab, hand-rolled SVG, vite dev middleware serves
+`/history/*.jsonl`) → P3 TUI mirror ✅ (Liquidity pane with auto-B at pool
+ratio + Chart pane with braille sparkline; TUI runs PriceSampler +
+TradeJournal on connect so history fills while it's open) → P4 `agents/`
+workspace ✅ → P5 localnet demo ✅ (demo9 on pool `a95308…`: 3 agents, 4
+swaps landed, 0 errors — market-maker sold into the random agent's price
+spike, mean-reversion faded the +4.3% dislocation, vs-random baseline
+computed; shared `ProveGate` serializes proves — concurrent proves OOM-kill
+the proof server on this 8 GB host; airdrop/dust skips, tick loop with async
+balance refresh, per-`storeSuffix` `midnightDbName`; results in
+`history/agents/results.json`; see `docs/demo.md`). Sandbox = localnet docker (free airdrop funding
+per wallet); preprod stays manual-NIGHT-per-wallet (no faucet). Shared feed:
+`history/pool.jsonl` + `history/trades.jsonl` (gitignored), overridable via
+`AMM_HISTORY_DIR`. Final P1–P5 commit awaits user approval.
 
 ## Policy guard (what it does today)
 
@@ -82,11 +102,13 @@ manual-NIGHT-per-wallet (no faucet).
 
 - Strategy runner — replaced by the roadmap above (agents/ workspace, P4).
 - **TUI built** (2026-10-20, `tui/` workspace, ink 7.1.1): dashboard, swap,
-  mint, activity panes; live-verified on preprod — real data, exact quote,
-  on-chain mint (3m40s), error path survived, clean exit. Liquidity + Chart
-  panes are the P3 mirror work. Known fixed bugs: React-19 JSX namespace,
-  ink `key.shift` (not `shiftTab`), multi-char digit input, stale-quote race
-  (sequence guard).
+  liquidity, mint, chart, activity panes; live-verified on preprod — real
+  data, exact quote, on-chain mint (3m40s), error path survived, clean exit.
+  Liquidity: one digit field, B auto-matched at pool ratio, `x` toggles
+  add/remove, debounced quotes (sequence-guarded). Chart: braille sparkline
+  from `history/pool.jsonl` + recent-trades list, 2s poll. Known fixed bugs:
+  React-19 JSX namespace, ink `key.shift` (not `shiftTab`), multi-char digit
+  input, stale-quote race (sequence guard).
 - Preprod swap landing — **blocked by indexer-observable completion**: after
   the 05:06Z serve restart, two swap attempts died pre-prove with a bare
   rxjs `EmptyError: no elements in sequence` (`firstValueFrom` on

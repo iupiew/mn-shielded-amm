@@ -2,15 +2,24 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
 import type { PreprodAmm } from 'mn-amm-api/dist/api/src/amm/preprod.js';
-import type { PoolBalance, PoolState, Quote } from 'mn-amm-api/dist/api/src/amm/types.js';
+import type {
+  AddLiquidityQuote,
+  PoolBalance,
+  PoolState,
+  Quote,
+  RemoveLiquidityQuote,
+} from 'mn-amm-api/dist/api/src/amm/types.js';
+import { PriceSampler, TradeJournal } from 'mn-amm-api/dist/api/src/amm/history.js';
 import { STATUS } from './connect.js';
 import { fmtBig, fmtClock, fmtDuration, errText, parseAmount, redact } from './format.js';
 import { ActivityPane, type LogEntry } from './panes/activity.js';
+import { ChartPane } from './panes/chart.js';
 import { DashboardPane } from './panes/dashboard.js';
+import { LiquidityPane, type LiquidityMode } from './panes/liquidity.js';
 import { MintPane } from './panes/mint.js';
 import { SwapPane } from './panes/swap.js';
 
-type Pane = 'dashboard' | 'swap' | 'mint' | 'activity';
+type Pane = 'dashboard' | 'swap' | 'liquidity' | 'mint' | 'chart' | 'activity';
 type Side = 'AtoB' | 'BtoA';
 
 interface Busy {
@@ -21,6 +30,8 @@ interface Busy {
 type Confirm =
   | { readonly kind: 'swap'; readonly label: string }
   | { readonly kind: 'mint'; readonly label: string }
+  | { readonly kind: 'addLiquidity'; readonly label: string }
+  | { readonly kind: 'removeLiquidity'; readonly label: string }
   | { readonly kind: 'quit'; readonly label: string };
 
 interface DataState {
@@ -31,11 +42,12 @@ interface DataState {
   readErr?: string;
 }
 
-const PANES: readonly Pane[] = ['dashboard', 'swap', 'mint', 'activity'];
+const PANES: readonly Pane[] = ['dashboard', 'swap', 'liquidity', 'mint', 'chart', 'activity'];
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const SLIPPAGES: readonly number[] = [10, 50, 100];
 const REFRESH_MS = 30_000;
 const QUOTE_DEBOUNCE_MS = 350;
+const HISTORY_DIR = process.env.AMM_HISTORY_DIR ?? 'history';
 
 export interface AppProps {
   readonly amm: PreprodAmm;
@@ -59,8 +71,40 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
   const [quoteErr, setQuoteErr] = useState<string | null>(null);
   const quoteSeq = useRef(0);
   const [mintStr, setMintStr] = useState('1000000');
+  const [liqMode, setLiqMode] = useState<LiquidityMode>('add');
+  const [liqStr, setLiqStr] = useState('');
+  const [liqSlipIdx, setLiqSlipIdx] = useState(1);
+  const [addQuote, setAddQuote] = useState<AddLiquidityQuote | null>(null);
+  const [addErr, setAddErr] = useState<string | null>(null);
+  const [removeQuote, setRemoveQuote] = useState<RemoveLiquidityQuote | null>(null);
+  const [removeErr, setRemoveErr] = useState<string | null>(null);
+  const liqSeq = useRef(0);
   const refreshSeq = useRef(0);
   const logId = useRef(0);
+  // Shared history feed: the sampler pushes pool states to history/pool.jsonl;
+  // the journal appends executed actions to history/trades.jsonl. Both are read
+  // by the chart pane here and by the web UI's Chart tab (vite dev middleware).
+  const samplerRef = useRef<PriceSampler | null>(null);
+  const journalRef = useRef<TradeJournal | null>(null);
+
+  useEffect(() => {
+    const sampler = new PriceSampler(amm.api, { dir: HISTORY_DIR });
+    const journal = new TradeJournal({ dir: HISTORY_DIR });
+    samplerRef.current = sampler;
+    journalRef.current = journal;
+    sampler.start();
+    return () => {
+      sampler.stop();
+      void sampler.flush();
+      void journal.flush();
+      samplerRef.current = null;
+      journalRef.current = null;
+    };
+  }, [amm]);
+
+  const recordTrade = (event: Omit<Parameters<TradeJournal['record']>[0], 'ts' | 'agent'>): void => {
+    void journalRef.current?.record({ agent: 'tui', ...event }).catch(() => undefined);
+  };
 
   const pushLog = (entry: { label: string; ok: boolean; detail: string; durationMs?: number }): void => {
     setLog((prev) => [
@@ -135,6 +179,49 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
     return () => clearTimeout(timer);
   }, [pane, amountStr, side, slipIdx, data.updatedAt, amm]);
 
+  // Debounced live quote for the liquidity pane (add: B auto-matched at the
+  // pool ratio; remove: proportional slice). Same sequence-guard pattern as swap.
+  useEffect(() => {
+    if (pane !== 'liquidity') return;
+    const amount = parseAmount(liqStr);
+    if (amount === null || amount === 0n || data.pool?.seeded !== true) {
+      liqSeq.current += 1;
+      setAddQuote(null);
+      setAddErr(null);
+      setRemoveQuote(null);
+      setRemoveErr(null);
+      return;
+    }
+    const pool = data.pool;
+    const timer = setTimeout(() => {
+      const seq = ++liqSeq.current;
+      void (async () => {
+        try {
+          if (liqMode === 'add') {
+            const amountB = (amount * pool.reserveB) / pool.reserveA;
+            const q = await amm.api.quoteAddLiquidity(amount, amountB, SLIPPAGES[liqSlipIdx]);
+            if (seq !== liqSeq.current) return;
+            setAddQuote(q);
+            setAddErr(null);
+          } else {
+            const q = await amm.api.quoteRemoveLiquidity(amount, SLIPPAGES[liqSlipIdx]);
+            if (seq !== liqSeq.current) return;
+            setRemoveQuote(q);
+            setRemoveErr(null);
+          }
+        } catch (error) {
+          if (seq !== liqSeq.current) return;
+          setAddQuote(null);
+          setRemoveQuote(null);
+          const text = errText(error);
+          if (liqMode === 'add') setAddErr(text);
+          else setRemoveErr(text);
+        }
+      })();
+    }, QUOTE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [pane, liqMode, liqStr, liqSlipIdx, data.updatedAt, data.pool, amm]);
+
   const runAction = async (label: string, fn: () => Promise<string>): Promise<void> => {
     const started = Date.now();
     setBusy({ label, startedAt: started });
@@ -156,6 +243,8 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
     void runAction(`faucet ${fmtBig(amount)} A+B`, async () => {
       const [coinA, coinB] = await amm.api.faucet({ amountA: amount, amountB: amount });
       amm.vault?.record(coinA, coinB);
+      const pool = data.pool;
+      recordTrade({ kind: 'faucet', price: pool && pool.reserveA > 0n ? Number(pool.reserveB) / Number(pool.reserveA) : 0 });
       return `minted A ${fmtBig(coinA.value)} · B ${fmtBig(coinB.value)}`;
     });
   };
@@ -166,7 +255,56 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
     void runAction(`swap ${side === 'AtoB' ? 'A→B' : 'B→A'} ${fmtBig(amount)}`, async () => {
       const result = await amm.api.swap({ side, amountIn: amount, slippageBps: SLIPPAGES[slipIdx] });
       amm.vault?.consume(result.coin);
+      recordTrade({
+        kind: 'swap',
+        side,
+        amountIn: amount.toString(),
+        amountOut: result.quote.amountOut.toString(),
+        price: Number(result.quote.amountOut) / Number(amount),
+        txId: result.txId,
+      });
       return `tx ${redact(result.txId)} · out ${fmtBig(result.quote.amountOut)}`;
+    });
+  };
+
+  const execAddLiquidity = (): void => {
+    const amountA = parseAmount(liqStr);
+    const pool = data.pool;
+    if (amountA === null || !pool || pool.reserveA === 0n) return;
+    const amountB = (amountA * pool.reserveB) / pool.reserveA;
+    void runAction(`add LP ${fmtBig(amountA)}A+${fmtBig(amountB)}B`, async () => {
+      const result = await amm.api.addLiquidity({ amountA, amountB, slippageBps: SLIPPAGES[liqSlipIdx] });
+      amm.vault?.consume(result.coinA);
+      amm.vault?.consume(result.coinB);
+      amm.vault?.record(result.lpCoin);
+      recordTrade({
+        kind: 'addLiquidity',
+        amountIn: `${amountA.toString()}A+${amountB.toString()}B`,
+        lp: result.quote.lpOut.toString(),
+        price: Number(result.quote.reserveB) / Number(result.quote.reserveA),
+        txId: result.txId,
+      });
+      setLiqStr('');
+      return `tx ${redact(result.txId)} · +${fmtBig(result.quote.lpOut)} LP`;
+    });
+  };
+
+  const execRemoveLiquidity = (): void => {
+    const lpAmount = parseAmount(liqStr);
+    if (lpAmount === null) return;
+    void runAction(`remove LP ${fmtBig(lpAmount)}`, async () => {
+      const result = await amm.api.removeLiquidity({ lpAmount, slippageBps: SLIPPAGES[liqSlipIdx] });
+      amm.vault?.consume(result.lpCoin);
+      amm.vault?.record(...result.coins);
+      recordTrade({
+        kind: 'removeLiquidity',
+        amountIn: lpAmount.toString(),
+        lp: lpAmount.toString(),
+        price: Number(result.quote.reserveB) / Number(result.quote.reserveA),
+        txId: result.txId,
+      });
+      setLiqStr('');
+      return `tx ${redact(result.txId)} · → ${fmtBig(result.quote.aOut)}A+${fmtBig(result.quote.bOut)}B`;
     });
   };
 
@@ -202,6 +340,52 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
     setConfirm({ kind: 'mint', label: `mint ${fmtBig(amount)} A + ${fmtBig(amount)} B` });
   };
 
+  const tryAddLiquidity = (): void => {
+    const amountA = parseAmount(liqStr);
+    const pool = data.pool;
+    if (amountA === null || amountA === 0n || !pool) return;
+    if (data.paused) {
+      pushLog({ label: 'add liquidity', ok: false, detail: 'pool paused — execution disabled' });
+      return;
+    }
+    if (addErr || !addQuote) return;
+    const amountB = (amountA * pool.reserveB) / pool.reserveA;
+    if ((data.balance?.totalA ?? 0n) < amountA || (data.balance?.totalB ?? 0n) < amountB) {
+      pushLog({
+        label: 'add liquidity',
+        ok: false,
+        detail: `insufficient coins: need ${fmtBig(amountA)}A+${fmtBig(amountB)}B, hold ${fmtBig(data.balance?.totalA ?? 0n)}A+${fmtBig(data.balance?.totalB ?? 0n)}B`,
+      });
+      return;
+    }
+    setConfirm({
+      kind: 'addLiquidity',
+      label: `add ${fmtBig(amountA)}A+${fmtBig(amountB)}B for ≥ ${fmtBig(addQuote.minLpOut)} LP`,
+    });
+  };
+
+  const tryRemoveLiquidity = (): void => {
+    const lpAmount = parseAmount(liqStr);
+    if (lpAmount === null || lpAmount === 0n) return;
+    if (data.paused) {
+      pushLog({ label: 'remove liquidity', ok: false, detail: 'pool paused — execution disabled' });
+      return;
+    }
+    if (removeErr || !removeQuote) return;
+    if ((data.balance?.totalLp ?? 0n) < lpAmount) {
+      pushLog({
+        label: 'remove liquidity',
+        ok: false,
+        detail: `insufficient LP: have ${fmtBig(data.balance?.totalLp ?? 0n)} < ${fmtBig(lpAmount)}`,
+      });
+      return;
+    }
+    setConfirm({
+      kind: 'removeLiquidity',
+      label: `burn ${fmtBig(lpAmount)} LP for ≥ ${fmtBig(removeQuote.minA)}A+${fmtBig(removeQuote.minB)}B`,
+    });
+  };
+
   const stepAmount = (up: boolean): void => {
     const current = parseAmount(amountStr) ?? 0n;
     let next: bigint;
@@ -230,6 +414,8 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
       if (key.return) {
         if (confirm.kind === 'quit') exit();
         else if (confirm.kind === 'mint') execMint();
+        else if (confirm.kind === 'addLiquidity') execAddLiquidity();
+        else if (confirm.kind === 'removeLiquidity') execRemoveLiquidity();
         else execSwap();
         return;
       }
@@ -252,8 +438,16 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
       setPane('swap');
       return;
     }
+    if (input === 'l') {
+      setPane('liquidity');
+      return;
+    }
     if (input === 'm') {
       setPane('mint');
+      return;
+    }
+    if (input === 'c') {
+      setPane('chart');
       return;
     }
     if (input === 'a') {
@@ -314,6 +508,50 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
         setMintStr((prev) => (prev + input).slice(0, 12));
         return;
       }
+      return;
+    }
+
+    if (pane === 'liquidity') {
+      if (key.return) {
+        if (liqMode === 'add') tryAddLiquidity();
+        else tryRemoveLiquidity();
+        return;
+      }
+      if (input === 'x') {
+        setLiqMode((prev) => (prev === 'add' ? 'remove' : 'add'));
+        setLiqStr('');
+        liqSeq.current += 1;
+        setAddQuote(null);
+        setAddErr(null);
+        setRemoveQuote(null);
+        setRemoveErr(null);
+        return;
+      }
+      if (input === 'g') {
+        setLiqSlipIdx((prev) => (prev + 1) % SLIPPAGES.length);
+        return;
+      }
+      if (key.upArrow) {
+        const current = parseAmount(liqStr) ?? 0n;
+        const next = current === 0n ? 1_000n : current * 10n;
+        const text = next.toString();
+        setLiqStr(text.length > 18 ? liqStr : text);
+        return;
+      }
+      if (key.downArrow) {
+        const current = parseAmount(liqStr) ?? 0n;
+        const next = current >= 10n ? current / 10n : 0n;
+        setLiqStr(next === 0n ? '' : next.toString());
+        return;
+      }
+      if (key.backspace || key.delete) {
+        setLiqStr((prev) => prev.slice(0, -1));
+        return;
+      }
+      if (/^\d+$/.test(input)) {
+        setLiqStr((prev) => (prev + input).slice(0, 18));
+        return;
+      }
     }
   });
 
@@ -368,7 +606,22 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
             spendTotal={spendTotal}
           />
         ) : null}
+        {pane === 'liquidity' ? (
+          <LiquidityPane
+            mode={liqMode}
+            amountStr={liqStr}
+            slippageBps={SLIPPAGES[liqSlipIdx]}
+            pool={data.pool}
+            balance={data.balance}
+            addQuote={addQuote ?? undefined}
+            addErr={addErr ?? undefined}
+            removeQuote={removeQuote ?? undefined}
+            removeErr={removeErr ?? undefined}
+            paused={data.paused}
+          />
+        ) : null}
         {pane === 'mint' ? <MintPane amountStr={mintStr} paused={data.paused} seeded={data.pool?.seeded} /> : null}
+        {pane === 'chart' ? <ChartPane pool={data.pool} /> : null}
         {pane === 'activity' ? <ActivityPane log={log} /> : null}
       </Box>
       <Box marginTop={1}>
@@ -388,8 +641,9 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
           </Text>
         ) : (
           <Text dimColor>
-            d/s/m/a · tab switch · r refresh · enter confirm · q quit
+            d/s/l/m/c/a · tab switch · r refresh · enter confirm · q quit
             {pane === 'swap' ? ' · digits amount · ←/→ dir · ↑/↓ ×10 · g slippage' : ''}
+            {pane === 'liquidity' ? ' · digits amount · x add/remove · ↑/↓ ×10 · g slippage' : ''}
           </Text>
         )}
       </Box>

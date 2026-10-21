@@ -36,6 +36,7 @@ import {
   type WalletInfo,
 } from './lib/wallet';
 import { ActivityLog } from './components/ActivityLog';
+import { ChartTab } from './components/ChartTab';
 import { ConnectScreen } from './components/ConnectScreen';
 import { ErrorBanner } from './components/ErrorBanner';
 import { Header, type HeaderPool } from './components/Header';
@@ -518,6 +519,7 @@ export default function App() {
         {tab === 'mint' && (
           <MintTab {...actionContext} amm={amm} pool={pool} refreshers={refreshers} onNavigate={setTab} />
         )}
+        {tab === 'chart' && <ChartTab />}
 
         <ActivityLog log={log} />
       </main>

@@ -1,10 +1,11 @@
-export type Tab = 'swap' | 'pools' | 'liquidity' | 'mint';
+export type Tab = 'swap' | 'pools' | 'liquidity' | 'mint' | 'chart';
 
 const TABS: readonly { readonly id: Tab; readonly label: string }[] = [
   { id: 'swap', label: 'Swap' },
   { id: 'pools', label: 'Pools' },
   { id: 'liquidity', label: 'Liquidity' },
   { id: 'mint', label: 'Mint' },
+  { id: 'chart', label: 'Chart' },
 ];
 
 interface TabNavProps {

@@ -9,7 +9,8 @@
     "ui",
     "cli",
     "tui",
-    "mcp-server"
+    "mcp-server",
+    "agents"
   ],
   "scripts": {
     "compile": "cd contract && npm run compile:pool",
