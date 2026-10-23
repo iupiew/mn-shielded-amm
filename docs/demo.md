@@ -1,8 +1,65 @@
-# Localnet demo — 3 strategy bots on one shielded AMM pool
+# Localnet demo — agentic trading (CLI + UI in sync)
 
-`pnpm --filter mn-amm-agents run demo` deploys a faucet-open pool on the localnet docker
-stack, mints + seeds it, then runs three scripted bots against it through
-their own `mn serve` instances:
+## Single-agent demo (`pnpm demo:agents`)
+
+`scripts/demo-agents.mjs` runs the trader story end-to-end against the localnet
+docker stack: **pick a strategy → allocate capital → watch it trade**, with the
+CLI and the web UI reading the same history feed.
+
+```bash
+mn localnet up                       # once: node :9944 · indexer :8088 · proof-server :6300
+pnpm --filter mn-amm-agents run build   # the demo shells out to agents/dist
+pnpm demo:agents                     # agent session + CLI pool-state watcher
+pnpm demo:agents:ui                  # same, plus the UI dev server (watch mode)
+```
+
+What it does:
+
+1. Preflights localnet ports, `mn` on PATH and the agents build.
+2. Rotates `history/` → `history.archive-<ts>/` so the demo starts clean.
+3. Starts `agents/… session --strategy market-maker --capital 1000000 --ticks 30
+   --tick-ms 8000` in the background — the session deploys + seeds its own
+   faucet-open pool (or reuses `--contract`/`AMM_CONTRACT`), faucets the
+   capital once (no implicit top-up; `--topup` opts in) and trades each tick.
+4. Parses the printed `session contract: <hex>` and polls the **same pool via
+   the CLI** (`mn-amm pool-state --json`) every 10s — proving the CLI reads
+   what the UI chart samples.
+5. On exit prints the results table (`history/agents/results.json`) and a
+   CLI↔UI price comparison (last CLI price vs the last `pool.jsonl` sample).
+
+With `--with-ui` (`pnpm demo:agents:ui`) the UI dev server starts too: open
+the landing page → **Watch live demo** → the app view shows only the Chart +
+Agents tabs, fed from `/history/agents/*` — the agent card fills in live
+(net-worth chart, counters, last decision) and the price chart shows the
+agent's swaps as markers.
+
+Flags: `--strategy <id>` (`pnpm --filter mn-amm-agents run demo` lists them;
+short slugs `mm`/`mr`/`rnd` work too) · `--capital <n>` (per side, atomic
+units) · `--ticks <n>` · `--tick-ms <n>` (min 1000) · `--topup` ·
+`--contract <hex>` (skip deploy/seed).
+
+Runtime: fresh deploy **10–25 min** (deploy ~1–4 min, then one prove per
+action on the single-worker proof server). Re-runs with `AMM_CONTRACT` reuse
+the pool (~2–3 min faster per agent).
+
+Via the CLI directly (same protocol, no orchestrator):
+
+```bash
+node cli/src/cli.ts agent strategies [--json]
+node cli/src/cli.ts agent run --strategy market-maker --capital 1000000 --ticks 10 --tick-ms 8000
+node cli/src/cli.ts agent status          # live.json + latest net worth per agent
+```
+
+`agent run` is localnet-only and needs the agents build; without
+`--contract`/`--pool`/`AMM_CONTRACT` the session deploys its own pool.
+Executed CLI mutations (`swap|faucet|seed|add-liquidity|remove-liquidity
+--execute`) journal to `history/trades.jsonl` with `agent: "cli"`, so they
+show up in the UI chart alongside agent trades.
+
+## Three-bot demo (`pnpm --filter mn-amm-agents run demo`)
+
+Deploys a faucet-open pool, mints + seeds it, then runs three scripted bots
+against it through their own `mn serve` instances:
 
 | id | strategy | behavior |
 |---|---|---|

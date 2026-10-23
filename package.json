@@ -6,7 +6,9 @@
   "packageManager": "pnpm@12.15.0",
   "scripts": {
     "compile": "pnpm --filter mn-amm-contract compile:pool",
-    "build": "pnpm --filter mn-amm-contract run build && pnpm --filter mn-amm-api run build"
+    "build": "pnpm --filter mn-amm-contract run build && pnpm --filter mn-amm-api run build",
+    "demo:agents": "node scripts/demo-agents.mjs",
+    "demo:agents:ui": "node scripts/demo-agents.mjs --with-ui"
   },
   "dependencies": {
     "@midnight-ntwrk/compact-js": "2.5.1",

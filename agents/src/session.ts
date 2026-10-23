@@ -176,6 +176,9 @@ export async function runSession(opts: RunSessionOptions): Promise<SessionResult
     { contract: opts.contract, historyDir: opts.historyDir },
     log,
   );
+  // Full address so orchestrators (scripts/demo-agents.mjs) can point the CLI
+  // watcher at the same pool the agent trades against.
+  log(`session contract: ${host.contract}`);
   let runner: AgentRunner | undefined;
   let heartbeat: NodeJS.Timeout | undefined;
   try {

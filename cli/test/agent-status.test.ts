@@ -13,8 +13,11 @@ const cli = new URL('../src/cli.ts', import.meta.url).pathname;
 const historyDir = mkdtempSync(join(tmpdir(), 'mn-amm-status-'));
 
 function statusJson(): Record<string, unknown> & { ok: boolean } {
+  // Spawning the CLI loads the api workspace (wasm module init) — generous
+  // timeout so a cold, contended box doesn't flake.
   const out = execFileSync(process.execPath, [cli, 'agent', 'status', '--json'], {
     encoding: 'utf8',
+    timeout: 20_000,
     env: { ...process.env, AMM_HISTORY_DIR: historyDir },
   });
   return JSON.parse(out);
@@ -30,7 +33,7 @@ describe('agent status', () => {
     expect(payload.ok).toBe(true);
     expect(payload.sessions).toEqual([]);
     expect(payload.path).toBe(join(historyDir, 'agents', 'live.json'));
-  });
+  }, 30_000);
 
   it('joins live.json entries with the latest net-worth sample', () => {
     mkdirSync(join(historyDir, 'agents'), { recursive: true });
@@ -68,5 +71,5 @@ describe('agent status', () => {
     const orphan = sessions.find((s) => s.id === 'orphan')!;
     expect(orphan.firstWorthA).toBeUndefined();
     expect(orphan.pnlPct).toBeUndefined();
-  });
+  }, 30_000);
 });
