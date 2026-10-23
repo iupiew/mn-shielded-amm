@@ -9,7 +9,7 @@ jobs:
   build-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Version comes from the packageManager field (pnpm@12.15.0)
       - uses: pnpm/action-setup@v4
       # Node 24 matches the repo's documented requirement (>= 24)
