@@ -13,12 +13,13 @@ import {
 import { fmtBig } from '../format.js';
 
 /** History dir — same source of truth the UI chart tab reads (see api/src/amm/history.ts). */
-const HISTORY_DIR = process.env.AMM_HISTORY_DIR ?? 'history';
+const DEFAULT_HISTORY_DIR = process.env.AMM_HISTORY_DIR ?? 'history';
 const POLL_MS = 2000;
 const MAX_POINTS = 240; // ~4 minutes at the sampler's on-change cadence
 
 export interface ChartPaneProps {
   readonly pool?: PoolStateLike;
+  readonly historyDir?: string;
 }
 
 interface PoolStateLike {
@@ -32,10 +33,10 @@ interface ChartFeed {
   readonly err?: string;
 }
 
-async function loadFeed(): Promise<ChartFeed> {
+async function loadFeed(dir: string): Promise<ChartFeed> {
   const [poolText, tradesText] = await Promise.all([
-    readFile(join(HISTORY_DIR, 'pool.jsonl'), 'utf8').catch(() => null),
-    readFile(join(HISTORY_DIR, 'trades.jsonl'), 'utf8').catch(() => null),
+    readFile(join(dir, 'pool.jsonl'), 'utf8').catch(() => null),
+    readFile(join(dir, 'trades.jsonl'), 'utf8').catch(() => null),
   ]);
   return {
     samples: poolText ? parsePoolSamples(poolText) : [],
@@ -113,13 +114,13 @@ function tradeLabel(t: TradeEvent): string {
 }
 
 /** Live chart: braille price sparkline + recent trades from the shared JSONL. */
-export function ChartPane({ pool }: ChartPaneProps): JSX.Element {
+export function ChartPane({ pool, historyDir = DEFAULT_HISTORY_DIR }: ChartPaneProps): JSX.Element {
   const [feed, setFeed] = useState<ChartFeed>({ samples: [], trades: [] });
 
   useEffect(() => {
     let alive = true;
     const tick = (): void => {
-      void loadFeed().then((next) => {
+      void loadFeed(historyDir).then((next) => {
         if (alive) setFeed(next);
       });
     };
@@ -129,7 +130,7 @@ export function ChartPane({ pool }: ChartPaneProps): JSX.Element {
       alive = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [historyDir]);
 
   const recent = feed.samples.slice(-MAX_POINTS);
   const values = recent.map((s) => samplePrice(s)).filter((p): p is number => p !== null);
@@ -146,7 +147,7 @@ export function ChartPane({ pool }: ChartPaneProps): JSX.Element {
       </Box>
       {values.length < 2 ? (
         <Box flexDirection="column">
-          <Text color="yellow">Not enough history yet — the sampler fills history/pool.jsonl every few seconds.</Text>
+          <Text color="yellow">Not enough history yet — the sampler fills {historyDir}/pool.jsonl every few seconds.</Text>
           <Text color="gray">history comes from this TUI + the agent runner (npm run demo) · AMM_HISTORY_DIR overrides the path</Text>
         </Box>
       ) : (

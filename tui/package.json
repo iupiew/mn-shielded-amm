@@ -9,16 +9,19 @@
     "mn-amm-tui": "dist/index.js"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "esbuild src/index.tsx --bundle --platform=node --format=esm --target=node20 --packages=external --outfile=dist/index.js",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "cli-spinners": "^3.4.0",
     "ink": "7.1.1",
     "mn-amm-api": "*",
-    "react": "^19.2.0"
+    "react": "^19.2.0",
+    "rxjs": "^7.8.2"
   },
   "devDependencies": {
     "@types/node": "24.19.1",
-    "@types/react": "^19.2.0"
+    "@types/react": "^19.2.0",
+    "esbuild": "^0.28.2"
   }
 }

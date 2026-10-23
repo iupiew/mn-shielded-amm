@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { Box, Text, useApp, useInput } from 'ink';
-import type { PreprodAmm } from 'mn-amm-api/dist/api/src/amm/preprod.js';
+import { Alert } from '@/components/ui/alert';
+import { Spinner } from '@/components/ui/spinner';
+import { Tabs } from '@/components/ui/tabs';
+import type { Tab } from '@/components/ui/tabs';
+import { useTheme } from '@/hooks/use-theme';
+import type { AmmClient } from './client.js';
 import type {
   AddLiquidityQuote,
   PoolBalance,
@@ -16,10 +21,11 @@ import { ActivityPane, type LogEntry } from './panes/activity.js';
 import { ChartPane } from './panes/chart.js';
 import { DashboardPane } from './panes/dashboard.js';
 import { LiquidityPane, type LiquidityMode } from './panes/liquidity.js';
+import { LogsPane } from './panes/logs.js';
 import { MintPane } from './panes/mint.js';
 import { SwapPane } from './panes/swap.js';
 
-type Pane = 'dashboard' | 'swap' | 'liquidity' | 'mint' | 'chart' | 'activity';
+type Pane = 'dashboard' | 'swap' | 'liquidity' | 'mint' | 'chart' | 'activity' | 'logs';
 type Side = 'AtoB' | 'BtoA';
 
 interface Busy {
@@ -42,27 +48,30 @@ interface DataState {
   readErr?: string;
 }
 
-const PANES: readonly Pane[] = ['dashboard', 'swap', 'liquidity', 'mint', 'chart', 'activity'];
-const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const PANES: readonly Pane[] = ['dashboard', 'swap', 'liquidity', 'mint', 'chart', 'activity', 'logs'];
 const SLIPPAGES: readonly number[] = [10, 50, 100];
+/** Digit keys selecting the Logs pane level filter (mirrors logs.tsx order). */
+const FILTER_KEYS = ['0', '1', '2'];
 const REFRESH_MS = 30_000;
 const QUOTE_DEBOUNCE_MS = 350;
 const HISTORY_DIR = process.env.AMM_HISTORY_DIR ?? 'history';
 
 export interface AppProps {
-  readonly amm: PreprodAmm;
+  readonly amm: AmmClient;
   readonly contract: string;
   readonly poolName?: string;
+  readonly mode?: 'preprod' | 'demo';
+  readonly historyDir?: string;
 }
 
-export function App({ amm, contract, poolName }: AppProps): JSX.Element {
+export function App({ amm, contract, poolName, mode = 'preprod', historyDir = HISTORY_DIR }: AppProps): JSX.Element {
   const { exit } = useApp();
   const [pane, setPane] = useState<Pane>('dashboard');
   const [data, setData] = useState<DataState>({});
   const [busy, setBusy] = useState<Busy | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
-  const [spin, setSpin] = useState(0);
+  const [tick, setTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [side, setSide] = useState<Side>('AtoB');
   const [amountStr, setAmountStr] = useState('');
@@ -74,6 +83,7 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
   const [liqMode, setLiqMode] = useState<LiquidityMode>('add');
   const [liqStr, setLiqStr] = useState('');
   const [liqSlipIdx, setLiqSlipIdx] = useState(1);
+  const [logsFilterIdx, setLogsFilterIdx] = useState(0);
   const [addQuote, setAddQuote] = useState<AddLiquidityQuote | null>(null);
   const [addErr, setAddErr] = useState<string | null>(null);
   const [removeQuote, setRemoveQuote] = useState<RemoveLiquidityQuote | null>(null);
@@ -88,8 +98,8 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
   const journalRef = useRef<TradeJournal | null>(null);
 
   useEffect(() => {
-    const sampler = new PriceSampler(amm.api, { dir: HISTORY_DIR });
-    const journal = new TradeJournal({ dir: HISTORY_DIR });
+    const sampler = new PriceSampler(amm.api, { dir: historyDir });
+    const journal = new TradeJournal({ dir: historyDir });
     samplerRef.current = sampler;
     journalRef.current = journal;
     sampler.start();
@@ -100,7 +110,7 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
       samplerRef.current = null;
       journalRef.current = null;
     };
-  }, [amm]);
+  }, [amm, historyDir]);
 
   const recordTrade = (event: Omit<Parameters<TradeJournal['record']>[0], 'ts' | 'agent'>): void => {
     void journalRef.current?.record({ agent: 'tui', ...event }).catch(() => undefined);
@@ -142,10 +152,10 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
     return () => clearInterval(timer);
   }, [pane, busy, confirm, refresh]);
 
-  // Busy spinner + elapsed ticker.
+  // Re-render ticker so the busy elapsed counter advances (Spinner animates itself).
   useEffect(() => {
     if (!busy) return;
-    const timer = setInterval(() => setSpin((s) => s + 1), 500);
+    const timer = setInterval(() => setTick((s) => s + 1), 500);
     return () => clearInterval(timer);
   }, [busy]);
 
@@ -225,11 +235,11 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
   const runAction = async (label: string, fn: () => Promise<string>): Promise<void> => {
     const started = Date.now();
     setBusy({ label, startedAt: started });
+    setConfirm(null); // clear the dialog so pane-nav keys stay live while busy
     try {
       const detail = await fn();
       pushLog({ label, ok: true, detail, durationMs: Date.now() - started });
     } catch (error) {
-      console.error('[tui] action failed:', String(error));
       pushLog({ label, ok: false, detail: errText(error), durationMs: Date.now() - started });
     } finally {
       setBusy(null);
@@ -454,12 +464,22 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
       setPane('activity');
       return;
     }
+    if (input === 'e') {
+      setPane('logs');
+      return;
+    }
     if (input === 'r' && !busy) {
       void refresh();
       return;
     }
 
     if (busy) return;
+
+    if (pane === 'logs') {
+      const idx = FILTER_KEYS.indexOf(input);
+      if (idx >= 0) setLogsFilterIdx(idx);
+      return;
+    }
 
     if (pane === 'swap') {
       if (key.return) {
@@ -557,93 +577,113 @@ export function App({ amm, contract, poolName }: AppProps): JSX.Element {
 
   const elapsed = busy ? Date.now() - busy.startedAt : 0;
   const spendTotal = side === 'AtoB' ? data.balance?.totalA : data.balance?.totalB;
+  const theme = useTheme();
+
+  const paneContent = (name: Pane): JSX.Element | null => {
+    if (name === 'dashboard') {
+      return (
+        <DashboardPane
+          pool={data.pool}
+          paused={data.paused}
+          balance={data.balance}
+          updatedAt={data.updatedAt}
+          readErr={data.readErr}
+          refreshing={refreshing}
+        />
+      );
+    }
+    if (name === 'swap') {
+      return (
+        <SwapPane
+          side={side}
+          amountStr={amountStr}
+          slippageBps={SLIPPAGES[slipIdx]}
+          quote={quote ?? undefined}
+          quoteErr={quoteErr ?? undefined}
+          paused={data.paused}
+          spendable={spendTotal !== undefined && parseAmount(amountStr) !== null && spendTotal >= (parseAmount(amountStr) ?? 0n)}
+          spendTotal={spendTotal}
+        />
+      );
+    }
+    if (name === 'liquidity') {
+      return (
+        <LiquidityPane
+          mode={liqMode}
+          amountStr={liqStr}
+          slippageBps={SLIPPAGES[liqSlipIdx]}
+          pool={data.pool}
+          balance={data.balance}
+          addQuote={addQuote ?? undefined}
+          addErr={addErr ?? undefined}
+          removeQuote={removeQuote ?? undefined}
+          removeErr={removeErr ?? undefined}
+          paused={data.paused}
+        />
+      );
+    }
+    if (name === 'mint') return <MintPane amountStr={mintStr} paused={data.paused} seeded={data.pool?.seeded} />;
+    if (name === 'chart') return <ChartPane pool={data.pool} historyDir={historyDir} />;
+    if (name === 'activity') return <ActivityPane log={log} />;
+    return <LogsPane filterIdx={logsFilterIdx} />;
+  };
+
+  const tabs: Tab[] = PANES.map((name) => ({
+    key: name,
+    label: `${name[0].toUpperCase()}${name.slice(1)}`,
+    content: paneContent(name),
+  }));
 
   return (
     <Box flexDirection="column" paddingX={1}>
       <Box>
-        <Text bold color="cyan">
+        <Text bold color={theme.colors.primary}>
           ◈ Midnight AMM
         </Text>
         <Text>
-          {'  preprod · '}
-          <Text color="white">{poolName ?? 'custom'}</Text>
+          {'  '}
+          {mode === 'demo' ? <Text color={theme.colors.warning}>demo</Text> : 'preprod'}
+          {' · '}
+          <Text color={theme.colors.foreground}>{poolName ?? 'custom'}</Text>
           {' · '}
           {redact(contract)}
           {' · '}
           {STATUS.wallet}
         </Text>
       </Box>
-      <Box marginY={0}>
-        {PANES.map((name) => (
-          <Box key={name} marginRight={2}>
-            <Text bold={name === pane} color={name === pane ? 'cyan' : 'gray'}>
-              {name[0].toUpperCase()}
-              {name.slice(1)}
-            </Text>
-          </Box>
-        ))}
-      </Box>
-      <Box flexDirection="column" marginTop={1} flexGrow={1}>
-        {pane === 'dashboard' ? (
-          <DashboardPane
-            pool={data.pool}
-            paused={data.paused}
-            balance={data.balance}
-            updatedAt={data.updatedAt}
-            readErr={data.readErr}
-            refreshing={refreshing}
-          />
-        ) : null}
-        {pane === 'swap' ? (
-          <SwapPane
-            side={side}
-            amountStr={amountStr}
-            slippageBps={SLIPPAGES[slipIdx]}
-            quote={quote ?? undefined}
-            quoteErr={quoteErr ?? undefined}
-            paused={data.paused}
-            spendable={spendTotal !== undefined && parseAmount(amountStr) !== null && spendTotal >= (parseAmount(amountStr) ?? 0n)}
-            spendTotal={spendTotal}
-          />
-        ) : null}
-        {pane === 'liquidity' ? (
-          <LiquidityPane
-            mode={liqMode}
-            amountStr={liqStr}
-            slippageBps={SLIPPAGES[liqSlipIdx]}
-            pool={data.pool}
-            balance={data.balance}
-            addQuote={addQuote ?? undefined}
-            addErr={addErr ?? undefined}
-            removeQuote={removeQuote ?? undefined}
-            removeErr={removeErr ?? undefined}
-            paused={data.paused}
-          />
-        ) : null}
-        {pane === 'mint' ? <MintPane amountStr={mintStr} paused={data.paused} seeded={data.pool?.seeded} /> : null}
-        {pane === 'chart' ? <ChartPane pool={data.pool} /> : null}
-        {pane === 'activity' ? <ActivityPane log={log} /> : null}
+      <Box marginTop={1} flexGrow={1}>
+        <Tabs
+          tabs={tabs}
+          value={pane}
+          onValueChange={(key) => setPane(key as Pane)}
+          isActive={false}
+          paddingY={0}
+        />
       </Box>
       <Box marginTop={1}>
         <Text dimColor>
           prove {STATUS.prove} · balance {STATUS.balance} · serve {STATUS.serve} · updated {fmtClock(data.updatedAt)}
-          {data.readErr ? <Text color="red"> · read err</Text> : null}
+          {data.readErr ? <Text color={theme.colors.error}> · read err</Text> : null}
         </Text>
       </Box>
       <Box>
         {busy ? (
-          <Text color="yellow">
-            {SPINNER[spin % SPINNER.length]} {busy.label} {fmtDuration(elapsed)}
-          </Text>
+          <Box>
+            <Spinner label={busy.label} color={theme.colors.warning} />
+            <Text color="gray"> {fmtDuration(elapsed)}</Text>
+          </Box>
         ) : confirm ? (
-          <Text color="yellow">
-            ⚠ {confirm.label} — <Text bold>[enter]</Text> confirm · <Text bold>[esc]</Text> cancel
-          </Text>
+          <Alert variant="warning" bordered={false} title={confirm.label}>
+            <Text>
+              <Text bold>[enter]</Text> confirm · <Text bold>[esc]</Text> cancel
+            </Text>
+          </Alert>
         ) : (
           <Text dimColor>
-            d/s/l/m/c/a · tab switch · r refresh · enter confirm · q quit
+            d/s/l/m/c/a/e · tab switch · r refresh · enter confirm · q quit
             {pane === 'swap' ? ' · digits amount · ←/→ dir · ↑/↓ ×10 · g slippage' : ''}
             {pane === 'liquidity' ? ' · digits amount · x add/remove · ↑/↓ ×10 · g slippage' : ''}
+            {pane === 'logs' ? ' · 0/1/2 filter · j/k scroll · f follow' : ''}
           </Text>
         )}
       </Box>

@@ -89,3 +89,4 @@ pools.json
 # MCP server tool-call audit log (JSONL; written at process cwd)
 mcp-audit.jsonl
 history/
+history-demo/

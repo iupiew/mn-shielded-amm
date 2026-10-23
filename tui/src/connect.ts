@@ -13,6 +13,7 @@ type PreprodModule = typeof import('mn-amm-api/dist/api/src/amm/preprod.js');
 
 export interface TuiArgs {
   readonly help: boolean;
+  readonly demo: boolean;
   readonly contract?: string;
   readonly pool?: string;
 }
@@ -27,8 +28,9 @@ export const STATUS = {
 
 export const HELP = `mn-amm-tui — terminal UI for the shielded AMM (preprod)
 
-usage: mn-amm-tui [--pool <name>] [--contract <64-hex>] [--help]
+usage: mn-amm-tui [--demo] [--pool <name>] [--contract <64-hex>] [--help]
 
+  --demo              offline simulated pool (no node/wallet/prover)
   --pool <name>       pool from the registry (e.g. preprod-open)
   --contract <hex>    explicit deployed contract address
   (neither)           AMM_CONTRACT env, else the preprod default pool
@@ -40,13 +42,15 @@ env (same names as the CLI):
   AMM_POLICY_FILE     policy guard file     (absent = permissive)
   AMM_WALLET          wallet name display   (default mn-amm-agent)
 
-keys: d/s/m/a or tab switch panes · r refresh · enter confirm · q quit
+keys: d/s/l/m/c/a/e or tab switch panes · r refresh · enter confirm · q quit
       swap: digits amount · left/right direction · up/down ×10 · g slippage
+      logs: 0/1/2 level filter · j/k scroll · f follow
 `;
 
 /** Minimal argv parser: --flag, --flag value, --flag=value. */
 export function parseArgs(argv: readonly string[]): TuiArgs {
   let help = false;
+  let demo = false;
   let contract: string | undefined;
   let pool: string | undefined;
   for (let i = 0; i < argv.length; i++) {
@@ -64,6 +68,9 @@ export function parseArgs(argv: readonly string[]): TuiArgs {
       case '-h':
         help = true;
         break;
+      case '--demo':
+        demo = true;
+        break;
       case '--contract':
         contract = next();
         break;
@@ -74,7 +81,7 @@ export function parseArgs(argv: readonly string[]): TuiArgs {
         throw new Error(`unknown argument: ${arg} (try --help)`);
     }
   }
-  return { help, contract, pool };
+  return { help, demo, contract, pool };
 }
 
 function requireHex64(value: string, what: string): string {
