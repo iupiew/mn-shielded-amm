@@ -634,7 +634,14 @@ export async function createPreprodAmm(options: PreprodAmmOptions = {}): Promise
         if (!id) throw new Error('balanced transaction has no identifiers');
         return normalizeHex(id);
       };
-      if (serve.connected) {
+      // Diagnostic: the serve's submitTransaction always reports a flat
+      // "Transaction submission error" (even its jsonrpc data only carries
+      // anyhow causes with the same string) and the node then bans the hash,
+      // so the raw rejection code can never be observed. AMM_SUBMIT_VIA_NODE=1
+      // skips the serve submit and sends the serve-balanced tx straight to
+      // the node RPC — first submission of a fresh hash, so either it lands
+      // or the raw code (1010 Custom N / 170 / 196 …) is visible here.
+      if (serve.connected && process.env.AMM_SUBMIT_VIA_NODE !== '1') {
         const started = Date.now();
         try {
           await serve.call('submitTransaction', { tx: toHex(tx.serialize()) });
@@ -642,6 +649,10 @@ export async function createPreprodAmm(options: PreprodAmmOptions = {}): Promise
           return identifier();
         } catch (error) {
           console.error(`[amm:preprod] serve submit failed after ${Date.now() - started}ms`, error);
+          const rpcError = (error as { rpcError?: unknown }).rpcError;
+          if (rpcError !== undefined) {
+            console.error('[amm:preprod] serve submit jsonrpc detail', JSON.stringify(rpcError));
+          }
           // Serve only reports a generic failure, and the tx may have been
           // accepted anyway (or dropped after reaching the node). Give the
           // network a beat, then resubmit the same balanced tx through the
@@ -660,10 +671,30 @@ export async function createPreprodAmm(options: PreprodAmmOptions = {}): Promise
               console.error('[amm:preprod] node says intent already exists — first submit landed; treating as success');
               return identifier();
             }
+            if (/1012\b|temporarily banned/i.test(text)) {
+              // The serve hid the raw rejection code (e.g. 1010 Custom 103
+              // Invalid.Zswap — stale wallet state); the node then banned the
+              // identical hash, so this resubmit cannot succeed and the tx
+              // did not land. Decode instead of rethrowing the polkadot
+              // stack — see runbook "Diagnosing a preprod submit rejection"
+              // and HANDOFF failure mode 8.
+              console.error('[amm:preprod] node banned the tx hash — original submit was rejected (raw code hidden by serve)');
+              throw new Error(
+                'transaction rejected: node has this tx hash temporarily banned (~1 h) and the serve hid the raw rejection code. ' +
+                  'The tx did not land. Wait for the ban and any pending-intent TTL from the segment dump to pass, ' +
+                  'then rebuild and retry once — do not retry immediately (dust-guard restart loop). ' +
+                  'See runbook: "Diagnosing a preprod submit rejection".',
+              );
+            }
             console.error('[amm:preprod] node resubmit rejected', retryError);
             throw retryError;
           }
         }
+      }
+      if (process.env.AMM_SUBMIT_VIA_NODE === '1') {
+        console.error(
+          '[amm:preprod] AMM_SUBMIT_VIA_NODE=1 — serve submit skipped; submitting balanced tx via node RPC (raw codes visible)',
+        );
       }
       return submit(tx);
     },

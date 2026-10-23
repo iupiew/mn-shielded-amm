@@ -63,7 +63,7 @@ export class ServeRpc implements ServeRpcCall {
 
   private onMessage(event: MessageEvent): void {
     const handle = (text: string): void => {
-      let message: { id?: number; result?: unknown; error?: { message?: string } };
+      let message: { id?: number; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
       try {
         message = JSON.parse(text);
       } catch {
@@ -73,8 +73,16 @@ export class ServeRpc implements ServeRpcCall {
       const waiter = this.pending.get(message.id);
       if (!waiter) return;
       this.pending.delete(message.id);
-      if (message.error) waiter.reject(new Error(message.error.message || JSON.stringify(message.error)));
-      else waiter.resolve(message.result);
+      if (message.error) {
+        const err = new Error(message.error.message || JSON.stringify(message.error)) as Error & {
+          rpcError?: unknown;
+        };
+        // Keep the full JSON-RPC error payload: the serve flattens raw node
+        // rejections (e.g. 1010 Custom error: N) to a generic message, and
+        // code/data may survive here even when message does not.
+        err.rpcError = message.error;
+        waiter.reject(err);
+      } else waiter.resolve(message.result);
     };
     if (typeof event.data === 'string') handle(event.data);
     else if (event.data instanceof Blob) void event.data.text().then(handle);
