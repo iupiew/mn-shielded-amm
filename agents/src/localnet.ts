@@ -68,7 +68,9 @@ export async function requireLocalnet(): Promise<void> {
   }
   if (down.length > 0) throw new Error(`localnet not reachable: ${down.join(', ')} — run: mn localnet up`);
   const proof = await fetch(`${PROOF_SERVER}/healthz`).catch(() => null);
-  if (proof && !proof.ok) log(`warning: proof server healthz returned ${proof.status}`);
+  // The docker proof-server doesn't serve /healthz (404) — the TCP probe above
+  // already proved it's up; only surface real errors (5xx etc).
+  if (proof && !proof.ok && proof.status !== 404) log(`warning: proof server healthz returned ${proof.status}`);
   log('localnet ok: node :9944 · indexer :8088 · proof-server :6300');
 }
 
@@ -82,7 +84,10 @@ export async function deployPool(): Promise<string> {
     ['contract', 'deploy', '--managed', 'contract/managed/pool', '--wallet', 'devnet-main', '--args', owner.stdout.trim(), '--json'],
     420_000,
   );
-  if (!deploy.ok) throw new Error(`contract deploy failed: ${deploy.stderr.slice(0, 300)}`);
+  // mn reports contract-deploy failures on stdout (JSON) too — include both so
+  // the error is never empty (a bare "contract deploy failed:" hid a zero-NIGHT
+  // wallet during the 2026-10-23 fresh-chain demo).
+  if (!deploy.ok) throw new Error(`contract deploy failed: ${[deploy.stderr, deploy.stdout].filter(Boolean).join(' ').slice(0, 300)}`);
   const parsed = JSON.parse(deploy.stdout) as { address?: string };
   if (!parsed.address) throw new Error(`deploy output missing address: ${deploy.stdout.slice(0, 200)}`);
   log(`pool deployed: ${parsed.address}`);

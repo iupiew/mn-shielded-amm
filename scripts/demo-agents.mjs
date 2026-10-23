@@ -19,7 +19,7 @@
  * Env:   AMM_HISTORY_DIR (default history)
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, renameSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join, isAbsolute } from 'node:path';
 
@@ -118,6 +118,29 @@ async function preflight() {
   if (mn.error) {
     log(`mn not on PATH (${mn.error.message}) — install the Midnight CLI`);
     process.exit(1);
+  }
+  // Fresh-deploy path only: the session's deployPool derives the pool-owner
+  // key from the operator `mn serve` DApp-Connector WebSocket (ws://127.0.0.1:9932).
+  // Reusing an existing contract skips deploy entirely, so the serve is optional there.
+  if (!contract && !(await tcpOpen('127.0.0.1', 9932))) {
+    log('operator serve :9932 down — starting `mn serve --approve-all --wallet devnet-main` (logs/serve-operator.log)');
+    mkdirSync(join(REPO, 'logs'), { recursive: true });
+    const logFd = openSync(join(REPO, 'logs', 'serve-operator.log'), 'a');
+    const child = spawn('mn', ['serve', '--approve-all', '--wallet', 'devnet-main'], {
+      cwd: REPO,
+      detached: true,
+      stdio: ['ignore', logFd, logFd],
+    });
+    child.unref();
+    closeSync(logFd);
+    const deadline = Date.now() + 30_000;
+    while (!(await tcpOpen('127.0.0.1', 9932))) {
+      if (Date.now() > deadline) {
+        log('operator serve did not open ws :9932 within 30s — see logs/serve-operator.log');
+        process.exit(1);
+      }
+      await sleep(1_000);
+    }
   }
   const agentsDist = join(REPO, 'agents', 'dist', 'index.js');
   if (!existsSync(agentsDist)) {

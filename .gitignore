@@ -90,6 +90,7 @@ pools.json
 mcp-audit.jsonl
 history/
 history-demo/
+history.archive-*/
 
 # Cloudflare Workers (ui/)
 .wrangler

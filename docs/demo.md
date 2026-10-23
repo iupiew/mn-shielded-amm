@@ -13,6 +13,15 @@ pnpm demo:agents                     # agent session + CLI pool-state watcher
 pnpm demo:agents:ui                  # same, plus the UI dev server (watch mode)
 ```
 
+After `mn localnet clean` (fresh chain) the operator wallet needs the one-time
+README §3 bootstrap, or the deploy fails fast on a zero-NIGHT balance. The demo
+auto-starts the operator serve if :9932 is down, but funding is manual:
+
+```bash
+mn airdrop 100000 --wallet devnet-main   # NIGHT for fees (undeployed-only command)
+mn dust register --wallet devnet-main    # fee-token dust, 1–3 min on first run
+```
+
 What it does:
 
 1. Preflights localnet ports, `mn` on PATH and the agents build.
