@@ -172,7 +172,7 @@ async function main() {
     existsSync(join(MANAGED_DIR, 'contract', 'index.js')) &&
     existsSync(join(MANAGED_DIR, 'keys', 'faucet.prover')) &&
     existsSync(join(MANAGED_DIR, 'zkir', 'faucet.zkir'));
-  if (!managedOk) throw new Error(`compiled artifacts missing under ${MANAGED_DIR} (run npm run compile:pool -w contract)`);
+  if (!managedOk) throw new Error(`compiled artifacts missing under ${MANAGED_DIR} (run pnpm --filter mn-amm-contract compile:pool)`);
 
   console.log('=== preprod deploy (workspace stack) ===');
   console.log(`network:        ${NETWORK_ID}`);

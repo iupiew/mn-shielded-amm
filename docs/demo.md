@@ -1,6 +1,6 @@
 # Localnet demo — 3 strategy bots on one shielded AMM pool
 
-`npm run demo -w agents` deploys a faucet-open pool on the localnet docker
+`pnpm --filter mn-amm-agents run demo` deploys a faucet-open pool on the localnet docker
 stack, mints + seeds it, then runs three scripted bots against it through
 their own `mn serve` instances:
 
@@ -21,10 +21,10 @@ charted per agent.
 mn localnet up                      # node :9944 · indexer :8088 · proof-server :6300
 
 # full demo (fresh deploy + mint + seed + trade)
-npm run demo -w agents
+pnpm --filter mn-amm-agents run demo
 
 # or reuse an existing seeded pool (skips deploy/seed — much faster)
-AMM_CONTRACT=<hex-address> npm run demo -w agents
+AMM_CONTRACT=<hex-address> pnpm --filter mn-amm-agents run demo
 ```
 
 Expected runtime with a fresh deploy: **10-25 min** (deploy ~1-4 min, seed
@@ -43,7 +43,7 @@ Outputs land in `history/` (gitignored, override with `AMM_HISTORY_DIR`):
 
 The web UI Chart tab and TUI chart pane read the same files — start either
 while the demo runs to watch it live (UI dev server:
-`npm run dev -w ui`, middleware serves `history/*.jsonl` in dev only).
+`pnpm --filter mn-amm-ui run dev`, middleware serves `history/*.jsonl` in dev only).
 
 ## Environment knobs
 

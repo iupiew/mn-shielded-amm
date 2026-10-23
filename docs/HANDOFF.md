@@ -28,7 +28,7 @@ airdrop skipped when funded ≥100 NIGHT, dust skipped when registered),
 journal + net-worth sample; `syncWallet: false` + async wallet-cache refresh
 after each action — never spawnSync in the tick loop), `index.ts` demo
 orchestration. 14 agent tests green. Policy guard + MCP remain the
-programmatic agent surface. Demo: `npm run demo -w agents` (see
+programmatic agent surface. Demo: `pnpm --filter mn-amm-agents run demo` (see
 `docs/demo.md` — fresh deploy or `AMM_CONTRACT` reuse; results in
 `history/agents/results.json`; PnL% + vs-random baseline table).
 

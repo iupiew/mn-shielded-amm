@@ -124,7 +124,7 @@ exact minted coin, asserting balances/reserves moved on the deployed address.
 
 ```bash
 node scripts/preprod-deploy.mjs --execute   # re-deploy (writes .spike/preprod-deploy.json)
-npm run typecheck -w api && npm run typecheck -w ui
-npm run build -w ui                          # tsc + vite build (includes browser chunk)
+pnpm --filter mn-amm-api run typecheck && pnpm --filter mn-amm-ui run typecheck
+pnpm --filter mn-amm-ui run build            # tsc + vite build (includes browser chunk)
 node scripts/e2e-smoke.mjs                   # mock-wallet E2E against preprod
 ```

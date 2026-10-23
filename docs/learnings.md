@@ -73,7 +73,7 @@ something that actually bit us, with the fix that stuck.
   index 4) — no proving, no tx inclusion wait. `get*` view circuits were
   deleted; don't reintroduce them.
 - **The CLI imports the api via deep `dist/` paths** — any api edit needs
-  `npm run build -w api` before cli typecheck/tests see it.
+  `pnpm --filter mn-amm-api run build` before cli typecheck/tests see it.
 - **The dashboard is preprod-only by design** (its own pool + wallet); it
   does not mirror the localnet used by CLI steps.
 

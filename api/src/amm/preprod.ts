@@ -508,7 +508,7 @@ export async function createPreprodAmm(options: PreprodAmmOptions = {}): Promise
     existsSync(join(managedDir, 'keys', 'faucet.prover')) &&
     existsSync(join(managedDir, 'zkir', 'faucet.zkir'));
   if (!managedOk) {
-    throw new Error(`compiled artifacts missing under ${managedDir} (run: npm run compile:pool -w contract)`);
+    throw new Error(`compiled artifacts missing under ${managedDir} (run: pnpm --filter mn-amm-contract compile:pool)`);
   }
 
   const { coinPublicKey, encryptionPublicKey, signData } = deriveAgentKeys(seedPath);

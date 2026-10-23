@@ -95,7 +95,7 @@ export async function loadPreprod(): Promise<PreprodModule> {
   try {
     return await import('mn-amm-api/dist/api/src/amm/preprod.js');
   } catch (cause) {
-    throw new Error(`cannot load api build (run: npm run build -w api): ${cause instanceof Error ? cause.message : String(cause)}`);
+    throw new Error(`cannot load api build (run: pnpm --filter mn-amm-api run build): ${cause instanceof Error ? cause.message : String(cause)}`);
   }
 }
 

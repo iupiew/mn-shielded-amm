@@ -1,7 +1,7 @@
 /**
  * mn-amm-agents — scripted strategy bots over the shared AMM api.
  *
- * `npm run demo -w agents` runs the localnet demo: fresh pool deploy →
+ * `pnpm --filter mn-amm-agents run demo` runs the localnet demo: fresh pool deploy →
  * faucet mint + seed → three agents (market-maker, mean-reversion, random
  * baseline) trade for a fixed number of ticks → results table vs baseline.
  *

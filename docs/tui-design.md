@@ -92,7 +92,7 @@ Quit while an action is busy → confirm ("action in flight — quit anyway?").
 
 ## Verification plan (Phase 4)
 
-1. `npm run typecheck -w tui` + `npm run build -w tui`.
+1. `pnpm --filter mn-amm-tui run typecheck` + `pnpm --filter mn-amm-tui run build`.
 2. Live against preprod green path: dashboard loads real reserves; quote
    matches CLI (`npx mn-amm … quote AtoB 1000 --json`); faucet proves and
    lands; swap proves and lands; activity + status lines accurate; quit

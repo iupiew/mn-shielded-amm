@@ -245,7 +245,7 @@ async function main(): Promise<number> {
     ({ createNodeAmm } = await import('mn-amm-api/dist/api/src/amm/node.js'));
     ({ createPreprodAmm, DEFAULT_PREPROD_CONTRACT } = await import('mn-amm-api/dist/api/src/amm/preprod.js'));
   } catch (cause) {
-    throw new Error(`cannot load api build (run: npm run build -w api): ${cause instanceof Error ? cause.message : String(cause)}`);
+    throw new Error(`cannot load api build (run: pnpm --filter mn-amm-api run build): ${cause instanceof Error ? cause.message : String(cause)}`);
   }
 
   const networkId = flagStr(flags, 'network-id') ?? process.env.AMM_NETWORK_ID ?? 'undeployed';

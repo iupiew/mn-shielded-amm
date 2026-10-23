@@ -13,10 +13,13 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "mn-amm-api": "*"
+    "mn-amm-api": "workspace:*",
+    "@midnight-ntwrk/ledger-v8": "8.1.0",
+    "@midnight-ntwrk/wallet-sdk-hd": "3.0.1"
   },
   "devDependencies": {
     "@types/node": "24.19.1",
-    "vitest": "4.1.11"
+    "vitest": "4.1.11",
+    "typescript": "^5.9.3"
   }
 }

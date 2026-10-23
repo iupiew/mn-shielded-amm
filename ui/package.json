@@ -11,13 +11,14 @@
     "prebuild": "node ../scripts/sync-ui-zk.mjs",
     "build": "tsc && vite build",
     "preview": "vite preview",
+    "deploy": "wrangler deploy",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@midnight-ntwrk/dapp-connector-api": "4.0.1",
-    "mn-amm-api": "*",
     "@midnight-ntwrk/midnight-js-protocol": "4.1.1",
     "buffer": "^6.0.3",
+    "mn-amm-api": "workspace:*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -29,6 +30,7 @@
     "typescript": "^5.9.3",
     "vite": "^7.3.1",
     "vite-plugin-top-level-await": "^1.6.0",
-    "vite-plugin-wasm": "^3.5.0"
+    "vite-plugin-wasm": "^3.5.0",
+    "wrangler": "^4.151.3"
   }
 }

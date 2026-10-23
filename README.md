@@ -107,7 +107,7 @@ For a machine where the pool is **already deployed** (i.e. bootstrap below has
 run once and the chain is still up):
 
 ```bash
-npm install && npm run build      # workspaces + api
+pnpm install && pnpm run build    # workspaces + api
 
 mn localnet up                    # chain (node, indexer, proof-server)
 mn serve --approve-all --wallet devnet-main &   # wallet RPC on :9932
@@ -117,7 +117,7 @@ export AMM_CONTRACT=<address>     # printed by deploy (CLI default when set)
 npx mn-amm pool-state             # sanity check (first call: ~30–90 s)
 npx mn-amm quote AtoB 100000      # live price quote
 
-npm run dev -w ui                 # dashboard → http://localhost:3000 (preprod)
+pnpm --filter mn-amm-ui run dev   # dashboard → http://localhost:3000 (preprod)
 ```
 
 Open **http://localhost:3000** — pool reserves, wallet balance, live quote,
@@ -138,8 +138,8 @@ was run and verified against this repo.
 ### 1. Install & build
 
 ```bash
-npm install
-npm run build                     # builds contract/ (tsc) and api/ (+ copies managed/)
+pnpm install
+pnpm run build                     # builds contract/ (tsc) and api/ (+ copies managed/)
 ```
 
 ### 2. Start the local chain
@@ -199,7 +199,7 @@ npx mn-amm seed --mint --execute --json
 
 ```bash
 npx mn-amm pool-state             # reserves, colors, pause flag
-npm run dev -w ui                 # → http://localhost:3000 (dashboard = preprod, not this localnet)
+pnpm --filter mn-amm-ui run dev   # → http://localhost:3000 (dashboard = preprod, not this localnet)
 ```
 
 **After `mn localnet down`** (chain state + wallet cache wiped) repeat steps 2–7.
@@ -358,9 +358,34 @@ timeouts on the big proving keys), submissions through the wallet. Coins live
 in a per-pool localStorage vault (`mn-amm:vault:…`) because the connector
 exposes no coin enumeration.
 
-**Run it:** `npm run dev -w ui` → http://localhost:3000 (`scripts/sync-ui-zk.mjs`
-first syncs zk artifacts + `pools.json` into `ui/public`). Override the pool
-with `VITE_MN_CONTRACT_ADDRESS`.
+**Run it:** `pnpm --filter mn-amm-ui run dev` → http://localhost:3000
+(`scripts/sync-ui-zk.mjs` first syncs zk artifacts + `pools.json` into
+`ui/public`). Override the pool with `VITE_MN_CONTRACT_ADDRESS`.
+
+### Deploying the UI (Cloudflare Workers)
+
+The dashboard deploys as a static-asset Worker — `ui/wrangler.jsonc` serves
+`ui/dist` with SPA fallback, no server-side code. For a git-connected
+**Workers Builds** project (Cloudflare dashboard → Workers → create a
+project → connect the GitHub repo, root directory `/`):
+
+| Setting | Value |
+|---|---|
+| Build command | `pnpm install --frozen-lockfile && pnpm run build && pnpm --filter mn-amm-ui run build` |
+| Build output directory | `ui/dist` |
+| Production branch | `main` |
+
+Build-time environment variables (plain text, inlined into the bundle):
+`VITE_MN_CONTRACT_ADDRESS`, `VITE_MN_BLOCKFROST_PROJECT_ID`,
+`VITE_MN_PROVER_URI`. From the CLI after a local build:
+`pnpm --filter mn-amm-ui run deploy`.
+
+**Prover keys caveat:** `keys/*.prover` (~195 MiB) exceed the Workers
+25 MiB-per-asset cap and are *not* deployed. Dev serves them on demand from
+`contract/managed` via a middleware; a Workers-hosted UI that proves
+in-browser must set `VITE_MN_ZK_BASE` to a host serving the full
+`contract/managed/pool` tree (verifiers + zkir ship same-origin; only the
+prover keys are the problem).
 
 ---
 
@@ -507,12 +532,12 @@ deliberate future decision, not built.
 ## Development
 
 ```bash
-npm run build                # contract (tsc) + api (tsc + copy managed/)
-npm run compile:pool -w contract   # recompile pool.compact — ONLY after editing it
-npm run typecheck -w api     # also: -w ui, -w mn-amm-cli
-npm test -w api              # 37 tests (math, quotes, errors, local registry)
-npm test -w contract         # 15 pool circuit tests (local proving)
-npm run dev -w ui            # dashboard on :3000
+pnpm run build                          # contract (tsc) + api (tsc + copy managed/)
+pnpm --filter mn-amm-contract compile:pool   # recompile pool.compact — ONLY after editing it
+pnpm --filter mn-amm-api run typecheck  # also: mn-amm-ui, mn-amm-cli, mn-amm-tui, mn-amm-mcp, mn-amm-agents
+pnpm --filter mn-amm-api run test       # 61 tests (math, quotes, errors, local registry)
+pnpm --filter mn-amm-contract run test  # 15 pool circuit tests (local proving)
+pnpm --filter mn-amm-ui run dev        # dashboard on :3000
 ```
 
 **Conventions in this repo**
@@ -557,8 +582,8 @@ npm run dev -w ui            # dashboard on :3000
 
 | Symptom | Cause & fix |
 |---|---|
-| Everything hangs; `API-WS … 1006`; `StorageOutOfSpace(481, 512)` in `docker logs node` | **Host disk < 512 MB free.** The node won't start. Free ≥ 1 GB (`docker rm` old exited containers, `npm cache clean --force`), node restarts itself |
-| `ENOENT … keys/seed.verifier` (or any missing key file) | **A `compact compile` run was interrupted.** Never kill it mid-run (~25 min: 7 circuits, key generation dominates). Fix: `npm run compile:pool -w contract`, then `npm run build` |
+| Everything hangs; `API-WS … 1006`; `StorageOutOfSpace(481, 512)` in `docker logs node` | **Host disk < 512 MB free.** The node won't start. Free ≥ 1 GB (`docker rm` old exited containers, `pnpm store prune`), node restarts itself |
+| `ENOENT … keys/seed.verifier` (or any missing key file) | **A `compact compile` run was interrupted.** Never kill it mid-run (~25 min: 7 circuits, key generation dominates). Fix: `pnpm --filter mn-amm-contract compile:pool`, then `pnpm run build` |
 | CLI/UI hang forever on connect, no error | **Wrong contract address** — a nonexistent address never emits state. Verify: `mn contract state --address $AMM_CONTRACT --managed contract/managed/pool` |
 | UI shows stale/old coins, or `INSUFFICIENT_COIN` with values that don't exist | **Wallet cache survives chain resets.** `mn cache clear --network undeployed --wallet devnet-main`, then `mn balance` to resync |
 | `mn serve unreachable at ws://127.0.0.1:9932` | Start it: `mn serve --approve-all --wallet devnet-main &`. To stop it, kill **by PID** (`pgrep -af '[m]n serve'` — brackets avoid matching your own shell) — a bare `pkill -f serve` can kill the shell you're typing in |

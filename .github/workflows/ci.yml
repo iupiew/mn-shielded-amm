@@ -10,30 +10,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # Version comes from the packageManager field (pnpm@12.15.0)
+      - uses: pnpm/action-setup@v4
       # Node 24 matches the repo's documented requirement (>= 24)
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: npm
+          cache: pnpm
       - name: Install
-        run: npm ci
+        run: pnpm install --frozen-lockfile
       - name: Build contract + api (tsc)
-        run: npm run build
-      - name: Typecheck api / ui / cli / mcp
+        run: pnpm run build
+      - name: Typecheck api / ui / cli / mcp / tui / agents
         run: |
-          npm run typecheck -w api
-          npm run typecheck -w ui
-          npm run typecheck -w mn-amm-cli
-          npm run typecheck -w mn-amm-mcp
+          pnpm --filter mn-amm-api run typecheck
+          pnpm --filter mn-amm-ui run typecheck
+          pnpm --filter mn-amm-cli run typecheck
+          pnpm --filter mn-amm-mcp run typecheck
+          pnpm --filter mn-amm-tui run typecheck
+          pnpm --filter mn-amm-agents run typecheck
       - name: Build UI (tsc + vite)
-        run: npm run build -w ui
+        run: pnpm --filter mn-amm-ui run build
       - name: Api unit tests
-        run: npm test -w api
+        run: pnpm --filter mn-amm-api run test
       - name: CLI schema parity tests
-        run: npm test -w mn-amm-cli
+        run: pnpm --filter mn-amm-cli run test
       - name: MCP server tests
-        run: npm test -w mn-amm-mcp
+        run: pnpm --filter mn-amm-mcp run test
       # Contract circuit tests use local proving only — no proof server,
       # no localnet, no network.
       - name: Contract circuit tests
-        run: npm test -w contract
+        run: pnpm --filter mn-amm-contract run test
+      - name: Agents tests
+        run: pnpm --filter mn-amm-agents run test

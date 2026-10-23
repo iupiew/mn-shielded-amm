@@ -7,14 +7,15 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "demo": "npm run build && node dist/index.js demo"
+    "demo": "pnpm run build && node dist/index.js demo"
   },
   "dependencies": {
-    "mn-amm-api": "*"
+    "mn-amm-api": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "24.19.1",
-    "vitest": "4.1.11"
+    "vitest": "4.1.11",
+    "typescript": "^5.9.3"
   },
   "license": "Apache-2.0"
 }

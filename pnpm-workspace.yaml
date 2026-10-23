@@ -1,0 +1,30 @@
+packages:
+  - contract
+  - api
+  - ui
+  - cli
+  - tui
+  - mcp-server
+  - agents
+
+# Resolve bare specifiers (e.g. "*") to workspace packages too — the
+# workspace:* protocol in each package.json is the primary mechanism.
+linkWorkspacePackages: true
+
+# pnpm 12 reads settings here only (package.json "pnpm" field and .npmrc
+# settings are ignored — .npmrc is auth/registry only).
+overrides:
+  smoldot: npm:empty-npm-package@1.0.0
+  # @swc/core 1.16.x printSync rejects the AST vite-plugin-top-level-await
+  # produces ("missing field `type`") — pin to the version npm-lockfile had.
+  '@swc/core': 1.15.43
+
+# Native/verified builds this stack needs: esbuild (tui bundler), classic-level
+# (LevelDB binding — api private-state store), @swc/core + msgpackr-extract
+# (transitive native codecs). Default is deny (strictDepBuilds).
+allowBuilds:
+  '@swc/core': true
+  classic-level: true
+  esbuild: true
+  msgpackr-extract: true
+  workerd: true
