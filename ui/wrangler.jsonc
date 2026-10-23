@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mn-amm-ui",
+  "compatibility_date": "2026-10-01",
+  // Static-assets-only Worker: serves ui/dist with SPA fallback.
+  // No `main` — nothing runs server-side; the dashboard is a pure SPA.
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}

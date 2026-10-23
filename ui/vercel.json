@@ -1,6 +1,0 @@
-{
-  "buildCommand": "cd .. && npm install && npm run build && cd ui && npm run build",
-  "outputDirectory": "dist",
-  "installCommand": "cd .. && npm install",
-  "framework": null
-}

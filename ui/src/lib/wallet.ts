@@ -7,7 +7,7 @@
 
 import type { ContractAddress } from '@midnight-ntwrk/midnight-js-protocol/compact-runtime';
 import type { BrowserAmm as BrowserAmmImpl, WalletInfo as WalletInfoImpl } from 'mn-amm-api/dist/api/src/amm/browser.js';
-import { BLOCKFROST_PROJECT_ID, CONTRACT_ADDRESS, NETWORK_ID as CONFIG_NETWORK_ID, PROVER_URI } from './config';
+import { BLOCKFROST_PROJECT_ID, CONTRACT_ADDRESS, NETWORK_ID as CONFIG_NETWORK_ID, PROVER_URI, ZK_BASE_URI } from './config';
 
 export type BrowserAmm = BrowserAmmImpl;
 export type WalletInfo = WalletInfoImpl;
@@ -51,6 +51,7 @@ export async function connectWallet(options?: {
     networkId: NETWORK_ID,
     walletKey: options?.walletKey,
     proverServerUri: PROVER_URI,
+    zkBaseUri: ZK_BASE_URI,
     indexerProjectId: BLOCKFROST_PROJECT_ID,
   });
 }

@@ -8,6 +8,12 @@
  * ui predev/prebuild so it cannot drift; run manually with:
  *
  *   node scripts/sync-ui-zk.mjs
+ *
+ * keys/*.prover (~195 MiB) are deliberately NOT copied: Cloudflare Workers
+ * assets cap files at 25 MiB, and the proving keys dwarf everything else.
+ * Dev still serves them on-demand from contract/managed via the zk-keys
+ * dev-server middleware in ui/vite.config.ts; a deployed UI needs its
+ * zkBaseUri pointed at a host that serves the keys (see README).
  */
 import { cpSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,8 +28,11 @@ if (!existsSync(join(src, 'keys', 'faucet.verifier'))) {
   process.exit(1);
 }
 rmSync(dest, { recursive: true, force: true });
-cpSync(src, dest, { recursive: true });
-console.log(`sync-ui-zk: ${src} → ${dest}`);
+cpSync(src, dest, {
+  recursive: true,
+  filter: (p) => !p.endsWith('.prover'),
+});
+console.log(`sync-ui-zk: ${src} → ${dest} (keys/*.prover excluded, dev-middleware only)`);
 
 // Pool registry → ui/public/pools.json (the Pools tab fetches /pools.json).
 // Optional: a missing registry just means an empty pool list in the UI.
