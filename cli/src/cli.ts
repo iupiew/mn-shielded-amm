@@ -22,8 +22,15 @@ const VALUE_FLAGS = new Set([
   'amount-b',
   'initial-lp',
   'salt',
+  'strategy',
+  'id',
+  'capital',
+  'capital-a',
+  'capital-b',
+  'ticks',
+  'tick-ms',
 ]);
-const BOOL_FLAGS = new Set(['execute', 'json', 'no-sync', 'mint', 'faucet-open', 'help']);
+const BOOL_FLAGS = new Set(['execute', 'json', 'no-sync', 'mint', 'faucet-open', 'help', 'topup']);
 
 class UsageError extends Error {}
 
@@ -55,6 +62,16 @@ Commands:
                                  scripts/preprod-deploy.mjs, otherwise localnet
                                  via mn contract deploy (owner = serve wallet)
   pools remove <name>             unregister a pool
+  agent strategies [--json]       list bundled trading strategies (shells out
+                                  to the agents workspace build)
+  agent run --strategy <id>       run one agent session on localnet: faucet a
+                                  capital allocation, then trade each tick;
+                                  --capital N is shorthand for both sides;
+                                  --topup lets the agent re-mint on drain;
+                                  without --contract/--pool the session
+                                  deploys its own fresh pool
+  agent status                    running/stopped sessions from
+                                  history/agents/live.json + latest net worth
 
 Options:
   --contract <hex>               pool contract address (or AMM_CONTRACT env);
@@ -76,6 +93,17 @@ Options:
   --salt <64-hex>                pools deploy: instance salt (default: fresh random)
   --faucet-open                  pools deploy: open the faucet on the new pool
                                  (default: closed)
+  --strategy <id>                agent run: strategy id or slug (see: mn-amm
+                                 agent strategies)
+  --id <name>                    agent run: session id (default: strategy slug)
+  --capital <n>                  agent run: allocation per side in atomic units
+                                 (shorthand for --capital-a + --capital-b)
+  --capital-a <n> --capital-b <n>
+                                 agent run: per-side allocation in atomic units
+  --ticks <n>                    agent run: number of ticks to run (default: 20)
+  --tick-ms <n>                  agent run: ms between ticks (default: 10000)
+  --topup                        agent run: re-mint a side when drained (the
+                                 session itself never tops up otherwise)
   --execute                      actually submit (mutating commands are dry-run by default)
   --json                         machine-readable output
   -h, --help                     show this help
@@ -190,6 +218,47 @@ function bytesToHex(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString('hex');
 }
 
+/**
+ * Append an executed mutation to history/trades.jsonl with agent:'cli' so the
+ * UI chart/Agents tabs see CLI activity alongside agent trades. Best-effort:
+ * a journaling failure warns on stderr but never fails the command.
+ */
+async function journalCli(
+  api: { poolState(): Promise<{ reserveA: bigint; reserveB: bigint }> },
+  event: {
+    kind: 'swap' | 'addLiquidity' | 'removeLiquidity' | 'faucet' | 'seed';
+    side?: 'AtoB' | 'BtoA';
+    amountIn?: bigint;
+    amountOut?: bigint;
+    lp?: bigint;
+    price?: number;
+    txId?: string;
+  },
+): Promise<void> {
+  try {
+    const { TradeJournal, samplePrice } = await import('mn-amm-api/dist/api/src/amm/history.js');
+    let price = event.price;
+    if (price === undefined) {
+      const state = await api.poolState();
+      price = samplePrice({ reserveA: state.reserveA.toString(), reserveB: state.reserveB.toString() }) ?? 0;
+    }
+    const journal = new TradeJournal({ dir: process.env.AMM_HISTORY_DIR ?? 'history' });
+    await journal.record({
+      agent: 'cli',
+      kind: event.kind,
+      ...(event.side ? { side: event.side } : {}),
+      ...(event.amountIn !== undefined ? { amountIn: event.amountIn.toString() } : {}),
+      ...(event.amountOut !== undefined ? { amountOut: event.amountOut.toString() } : {}),
+      ...(event.lp !== undefined ? { lp: event.lp.toString() } : {}),
+      price,
+      ...(event.txId ? { txId: event.txId } : {}),
+    });
+    await journal.flush();
+  } catch (cause) {
+    console.error(`warning: failed to journal cli trade: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
+}
+
 function hexToBytes(hex: string): Uint8Array {
   const clean = hex.startsWith('0x') ? hex.slice(2) : hex;
   return Uint8Array.from(clean.match(/.{2}/g) ?? [], (byte) => parseInt(byte, 16));
@@ -250,9 +319,10 @@ async function main(): Promise<number> {
 
   const networkId = flagStr(flags, 'network-id') ?? process.env.AMM_NETWORK_ID ?? 'undeployed';
   const isPreprod = networkId === 'preprod';
-  // `pools` manages the registry file only — no contract needed.
+  // `pools` manages the registry file only; `agent` may deploy its own pool
+  // via the agents runner — neither requires a contract up front.
   const contract =
-    command === 'pools' ? '' : await parseContract(flags, isPreprod ? DEFAULT_PREPROD_CONTRACT : undefined);
+    command === 'pools' || command === 'agent' ? '' : await parseContract(flags, isPreprod ? DEFAULT_PREPROD_CONTRACT : undefined);
 
   interface ConnectedAmm {
     api: Awaited<ReturnType<typeof createPreprodAmm>>['api'];
@@ -402,6 +472,107 @@ async function main(): Promise<number> {
       }
     }
 
+    case 'agent': {
+      const sub = positional[1];
+      const { fileURLToPath } = await import('node:url');
+      const { stat, readFile } = await import('node:fs/promises');
+      const { join: joinPath } = await import('node:path');
+      const agentsDist = fileURLToPath(new URL('../../agents/dist/index.js', import.meta.url));
+      const runAgents = async (args: string[]): Promise<number> => {
+        try {
+          await stat(agentsDist);
+        } catch {
+          throw new Error(`cannot find the agents build at ${agentsDist} (run: pnpm --filter mn-amm-agents run build)`);
+        }
+        const { spawn } = await import('node:child_process');
+        return new Promise((resolvePromise, rejectPromise) => {
+          const child = spawn(process.execPath, [agentsDist, ...args], { stdio: 'inherit' });
+          child.on('error', rejectPromise);
+          child.on('exit', (code) => resolvePromise(code ?? 1));
+        });
+      };
+
+      switch (sub) {
+        case 'strategies':
+          // Thin shell-out: the agents binary owns the catalog and --json.
+          return runAgents(json ? ['strategies', '--json'] : ['strategies']);
+
+        case 'run': {
+          if (isPreprod) throw new UsageError('agent run supports localnet only (omit --network-id preprod)');
+          const strategy = flagStr(flags, 'strategy');
+          if (!strategy) throw new UsageError('agent run requires --strategy <id> (see: mn-amm agent strategies)');
+          const args = ['session', '--strategy', strategy];
+          for (const name of ['id', 'capital', 'capital-a', 'capital-b', 'ticks', 'tick-ms'] as const) {
+            const value = flagStr(flags, name);
+            if (value !== undefined) args.push(`--${name}`, value);
+          }
+          if (flags.has('topup')) args.push('--topup');
+          // Optional target pool: forward when given, else the session deploys its own.
+          const explicit = flagStr(flags, 'contract') ?? process.env.AMM_CONTRACT;
+          const poolName = flagStr(flags, 'pool');
+          if (explicit) {
+            if (!/^[0-9a-fA-F]{64}$/.test(explicit)) throw new UsageError(`--contract must be 64 hex chars, got: ${explicit}`);
+            args.push('--contract', explicit);
+          } else if (poolName) {
+            try {
+              const { resolvePool } = await import('mn-amm-api/dist/api/src/amm/registry.js');
+              args.push('--contract', resolvePool(poolName).contract);
+            } catch (cause) {
+              throw new UsageError(cause instanceof Error ? cause.message : String(cause));
+            }
+          }
+          return runAgents(args);
+        }
+
+        case 'status': {
+          // Read-only view over the same files the UI Agents tab polls.
+          const historyDir = process.env.AMM_HISTORY_DIR ?? 'history';
+          const livePath = joinPath(historyDir, 'agents', 'live.json');
+          let parsed: { sessions?: Array<Record<string, unknown>> } = {};
+          try {
+            parsed = JSON.parse(await readFile(livePath, 'utf8'));
+          } catch {
+            // missing/unreadable file = no sessions yet
+          }
+          const entries = Array.isArray(parsed.sessions) ? parsed.sessions : [];
+          const sessions = await Promise.all(
+            entries.map(async (entry) => {
+              const id = typeof entry.id === 'string' ? entry.id : 'unknown';
+              const worth: { firstWorthA?: number; lastWorthA?: number; pnlPct?: number } = {};
+              try {
+                const text = await readFile(joinPath(historyDir, 'agents', `${id}.jsonl`), 'utf8');
+                const samples = text
+                  .split('\n')
+                  .map((line) => {
+                    try {
+                      return JSON.parse(line) as { worthA?: unknown };
+                    } catch {
+                      return null;
+                    }
+                  })
+                  .filter((sample): sample is { worthA: number } => typeof sample?.worthA === 'number');
+                const first = samples[0];
+                const last = samples[samples.length - 1];
+                if (first && last) {
+                  worth.firstWorthA = first.worthA;
+                  worth.lastWorthA = last.worthA;
+                  if (first.worthA > 0) worth.pnlPct = ((last.worthA / first.worthA) - 1) * 100;
+                }
+              } catch {
+                // no net-worth samples yet
+              }
+              return { ...entry, ...worth };
+            }),
+          );
+          emit(json, { command, path: livePath, sessions });
+          return 0;
+        }
+
+        default:
+          throw new UsageError('usage: agent <strategies | run --strategy <id> [options] | status>');
+      }
+    }
+
     case 'pool-state': {
       const { api, close } = await connect();
       try {
@@ -490,6 +661,10 @@ async function main(): Promise<number> {
         // Keep the vault fallback honest: spend its record too (the live
         // wallet cache self-updates on the next balance sync).
         vault?.consume(result.coin);
+        // Execution price (out per in, normalized to "B per A") — no extra read.
+        const execPrice =
+          side === 'AtoB' ? Number(result.quote.amountOut) / Number(amountIn) : Number(amountIn) / Number(result.quote.amountOut);
+        await journalCli(api, { kind: 'swap', side, amountIn, amountOut: result.quote.amountOut, price: execPrice, txId: result.txId });
         emit(json, {
           command,
           contract,
@@ -526,6 +701,7 @@ async function main(): Promise<number> {
         // Record in the vault too: it's the fallback source, and it makes the
         // fresh coins available before the next balance cache sync.
         vault?.record(coinA, coinB);
+        await journalCli(api, { kind: 'faucet', amountIn: amountA, amountOut: amountB });
         emit(json, {
           command,
           contract,
@@ -593,6 +769,7 @@ async function main(): Promise<number> {
           coinB = { nonce: hexToBytes(availableB.nonceHex), color: hexToBytes(availableB.colorHex), value: availableB.value };
         }
         const { txId, lpCoin, initialLp } = await api.seed(coinA, coinB, { initialLp: initialLpOption });
+        await journalCli(api, { kind: 'seed', amountIn: amountA, amountOut: amountB, lp: initialLp });
         emit(json, {
           command,
           contract,
@@ -636,6 +813,7 @@ async function main(): Promise<number> {
         const result = await api.addLiquidity({ amountA, amountB, slippageBps });
         vault?.consume(result.coinA);
         vault?.consume(result.coinB);
+        await journalCli(api, { kind: 'addLiquidity', amountIn: amountA, amountOut: amountB, lp: result.quote.lpOut, txId: result.txId });
         emit(json, {
           command,
           contract,
@@ -672,6 +850,7 @@ async function main(): Promise<number> {
         }
         const result = await api.removeLiquidity({ lpAmount: shares, slippageBps });
         vault?.consume(result.lpCoin);
+        await journalCli(api, { kind: 'removeLiquidity', amountIn: result.quote.aOut, amountOut: result.quote.bOut, lp: shares, txId: result.txId });
         emit(json, {
           command,
           contract,
