@@ -10,24 +10,44 @@ import wasm from 'vite-plugin-wasm';
 import topLevelAwait from 'vite-plugin-top-level-await';
 
 /**
- * Dev-only: serve the shared JSONL history written by PriceSampler/TradeJournal
- * (repo-root `history/`) at `/history/<file>.jsonl`, so the Chart tab can poll
- * it without a backend. Prod builds don't include this — the demo runs dev.
+ * Dev-only: serve the shared history written by PriceSampler / TradeJournal /
+ * the agent runner (repo-root `history/`) under `/history/…`, so the Chart
+ * and Agents tabs can poll without a backend. Prod builds don't include this —
+ * the demo runs dev.
+ *
+ * Paths served:
+ *   /history/pool.jsonl             pool price samples
+ *   /history/trades.jsonl           trade journal (agent + cli)
+ *   /history/agents/results.json    end-of-run summaries
+ *   /history/agents/live.json       running-session registry
+ *   /history/agents/<id>.jsonl      one agent's net-worth samples
  */
 function historyDevServer(repoRoot: string): Plugin {
-  const allowed = new Set(['pool.jsonl', 'trades.jsonl']);
+  const flat = new Set(['pool.jsonl', 'trades.jsonl']);
+  const agentsFlat = new Set(['results.json', 'live.json']);
+  const safeId = /^[a-z0-9_-]{1,32}$/;
   return {
     name: 'amm-history-dev-server',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use('/history', (req, res) => {
-        const name = (req.url ?? '').split('?')[0]?.replace(/^\//, '') ?? '';
-        if (!allowed.has(name)) {
+        const segments = (req.url ?? '').split('?')[0]?.split('/').filter(Boolean) ?? [];
+        let relative: string | null = null;
+        if (segments.length === 1 && flat.has(segments[0]!)) {
+          relative = segments[0]!;
+        } else if (segments.length === 2 && segments[0] === 'agents') {
+          const name = segments[1]!;
+          const idBase = name.endsWith('.jsonl') ? name.slice(0, -'.jsonl'.length) : '';
+          if (agentsFlat.has(name) || (name.endsWith('.jsonl') && safeId.test(idBase))) {
+            relative = join('agents', name);
+          }
+        }
+        if (relative === null) {
           res.statusCode = 404;
           res.end();
           return;
         }
-        void readFile(join(repoRoot, 'history', name), 'utf8').then(
+        void readFile(join(repoRoot, 'history', relative), 'utf8').then(
           (text) => {
             res.setHeader('Content-Type', 'application/x-ndjson');
             res.end(text);

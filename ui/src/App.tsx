@@ -36,6 +36,7 @@ import {
   type WalletInfo,
 } from './lib/wallet';
 import { ActivityLog } from './components/ActivityLog';
+import { AgentsTab } from './components/AgentsTab';
 import { ChartTab } from './components/ChartTab';
 import { ConnectScreen } from './components/ConnectScreen';
 import { ErrorBanner } from './components/ErrorBanner';
@@ -76,6 +77,9 @@ export default function App() {
   /** Two-view shell, no router: landing is the entry point, the app view hosts
    *  the connect screen (when no wallet) or the dashboard. */
   const [view, setView] = useState<'landing' | 'app'>('landing');
+  /** Watch mode (landing "Watch live demo"): app view without a wallet, only
+   *  the Chart + Agents tabs, fed by the history files the agents write. */
+  const [watchMode, setWatchMode] = useState(false);
   const [wallets, setWallets] = useState<WalletInfo[]>([]);
   const [walletScanError, setWalletScanError] = useState<string | null>(null);
   const [amm, setAmm] = useState<BrowserAmm | null>(null);
@@ -122,9 +126,9 @@ export default function App() {
 
   const ready = amm !== null;
 
-  // ── wallet discovery (stops once connected) ──────────────────────────────
+  // ── wallet discovery (stops once connected; pointless in watch mode) ─────
   useEffect(() => {
-    if (ready) return;
+    if (ready || watchMode) return;
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let lastSignature = '';
@@ -148,7 +152,7 @@ export default function App() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [ready]);
+  }, [ready, watchMode]);
 
   // ── loaders (token-guarded so a pool switch never applies stale reads) ───
   const poolToken = useRef(0);
@@ -414,7 +418,13 @@ export default function App() {
   }, []);
 
   const headerPool: HeaderPool | null = amm ? selected : null;
-  const goHome = () => setView('landing');
+  const goHome = () => {
+    setView('landing');
+    setWatchMode(false);
+  };
+  /** Watch mode without a wallet: only the history-fed tabs make sense (the
+   *  action tabs all need an in-browser amm instance). */
+  const watchOnly = watchMode && amm === null;
 
   // ── render: landing ──────────────────────────────────────────────────────
   if (view === 'landing') {
@@ -431,13 +441,24 @@ export default function App() {
           onCopyContract={() => void handleCopy(CONTRACT_ADDRESS)}
           onHome={goHome}
         />
-        <Landing ammConnected={amm !== null} onLaunch={() => setView('app')} />
+        <Landing
+          ammConnected={amm !== null}
+          onLaunch={() => {
+            setWatchMode(false);
+            setView('app');
+          }}
+          onWatch={() => {
+            setWatchMode(true);
+            setTab('chart');
+            setView('app');
+          }}
+        />
       </div>
     );
   }
 
   // ── render: connect screen ───────────────────────────────────────────────
-  if (!amm) {
+  if (!amm && !watchMode) {
     return (
       <div className="app">
         <Header
@@ -495,10 +516,10 @@ export default function App() {
         </div>
       )}
 
-      <TabNav tab={tab} onTab={setTab} disabled={busy !== null} />
+      <TabNav tab={tab} onTab={setTab} disabled={busy !== null} tabs={watchOnly ? ['chart', 'agents'] : undefined} />
 
       <main className="layout">
-        {tab === 'swap' && (
+        {tab === 'swap' && amm && (
           <SwapTab
             {...actionContext}
             amm={amm}
@@ -514,7 +535,7 @@ export default function App() {
             onNavigate={setTab}
           />
         )}
-        {tab === 'pools' && (
+        {tab === 'pools' && amm && (
           <PoolsTab
             {...actionContext}
             amm={amm}
@@ -532,7 +553,7 @@ export default function App() {
             onRemovePool={removePool}
           />
         )}
-        {tab === 'liquidity' && (
+        {tab === 'liquidity' && amm && (
           <LiquidityTab
             {...actionContext}
             amm={amm}
@@ -543,12 +564,13 @@ export default function App() {
             onNavigate={setTab}
           />
         )}
-        {tab === 'mint' && (
+        {tab === 'mint' && amm && (
           <MintTab {...actionContext} amm={amm} pool={pool} refreshers={refreshers} onNavigate={setTab} />
         )}
         {tab === 'chart' && <ChartTab />}
+        {tab === 'agents' && <AgentsTab />}
 
-        <ActivityLog log={log} />
+        {!watchOnly && <ActivityLog log={log} />}
       </main>
 
       <footer className="footer">

@@ -786,6 +786,13 @@ button.chip {
   max-width: 560px;
 }
 
+.landing-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
 .landing-features {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

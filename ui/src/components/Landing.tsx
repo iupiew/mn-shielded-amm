@@ -3,6 +3,7 @@ import { Button } from './ui/button';
 interface LandingProps {
   readonly ammConnected: boolean;
   readonly onLaunch: () => void;
+  readonly onWatch: () => void;
 }
 
 const FEATURES = [
@@ -20,7 +21,7 @@ const FEATURES = [
   },
 ];
 
-export function Landing({ ammConnected, onLaunch }: LandingProps) {
+export function Landing({ ammConnected, onLaunch, onWatch }: LandingProps) {
   return (
     <main className="landing">
       <section className="landing-hero">
@@ -32,9 +33,14 @@ export function Landing({ ammConnected, onLaunch }: LandingProps) {
           A constant-product pool where every swap is a zero-knowledge proof. On-chain state carries
           reserves only — who traded, how much, and when stays private.
         </p>
-        <Button size="lg" onClick={onLaunch} data-testid="launch-dashboard">
-          {ammConnected ? 'Open dashboard' : 'Launch dashboard'}
-        </Button>
+        <div className="landing-actions">
+          <Button size="lg" onClick={onLaunch} data-testid="launch-dashboard">
+            {ammConnected ? 'Open dashboard' : 'Launch dashboard'}
+          </Button>
+          <Button size="lg" variant="outline" onClick={onWatch} data-testid="watch-demo">
+            Watch live demo
+          </Button>
+        </div>
       </section>
 
       <section className="landing-features">
