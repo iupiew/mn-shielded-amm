@@ -13,7 +13,7 @@ jobs:
       # Version comes from the packageManager field (pnpm@12.15.0)
       - uses: pnpm/action-setup@v4
       # Node 24 matches the repo's documented requirement (>= 24)
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
