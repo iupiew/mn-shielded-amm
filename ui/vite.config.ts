@@ -1,8 +1,10 @@
 import { createReadStream, existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import wasm from 'vite-plugin-wasm';
 import topLevelAwait from 'vite-plugin-top-level-await';
 
@@ -95,6 +97,7 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    tailwindcss(),
     wasm(),
     historyDevServer(new URL('..', import.meta.url).pathname),
     zkKeysDevServer(new URL('..', import.meta.url).pathname),
@@ -134,6 +137,7 @@ export default defineConfig({
   resolve: {
     extensions: ['.mjs', '.js', '.ts', '.tsx', '.json', '.wasm'],
     mainFields: ['browser', 'module', 'main'],
+    alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
   server: {
     port: 3000,

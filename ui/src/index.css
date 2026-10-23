@@ -1,0 +1,24 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Palette carried over from App.css — same hex values, now theme tokens. */
+@theme inline {
+  --color-background: #0b0f14;
+  --color-surface: #10161f;
+  --color-card: #121a24;
+  --color-line: #1f2a38;
+  --color-foreground: #e6edf5;
+  --color-muted: #8b9bb0;
+  --color-accent: #4fd1c5;
+  --color-accent-2: #7c8cf8;
+  --color-success: #34d399;
+  --color-destructive: #f87171;
+  --color-warning: #fbbf24;
+  --font-sans: 'Outfit', system-ui, sans-serif;
+}
+
+@layer base {
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+}
