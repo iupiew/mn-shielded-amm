@@ -1,16 +1,16 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* Palette carried over from App.css — same hex values, now theme tokens. */
+/* Sky-on-black palette — mirrors the App.css :root tokens. */
 @theme inline {
-  --color-background: #0b0f14;
-  --color-surface: #10161f;
-  --color-card: #121a24;
-  --color-line: #1f2a38;
+  --color-background: #000000;
+  --color-surface: #000000;
+  --color-card: #000000;
+  --color-line: #1e293b;
   --color-foreground: #e6edf5;
-  --color-muted: #8b9bb0;
-  --color-accent: #4fd1c5;
-  --color-accent-2: #7c8cf8;
+  --color-muted: #94a3b8;
+  --color-accent: #38bdf8;
+  --color-accent-2: #7dd3fc;
   --color-success: #34d399;
   --color-destructive: #f87171;
   --color-warning: #fbbf24;

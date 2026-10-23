@@ -1,15 +1,15 @@
 :root {
-  --bg: #0b0f14;
-  --bg-raise: #10161f;
-  --card: #121a24;
-  --line: #1f2a38;
-  --text: #e6edf5;
-  --dim: #8b9bb0;
-  --accent: #4fd1c5;
-  --accent-2: #7c8cf8;
-  --green: #34d399;
-  --red: #f87171;
-  --amber: #fbbf24;
+ --bg: #000000;
+ --bg-raise: #000000;
+ --card: #000000;
+ --line: #1e293b;
+ --text: #e6edf5;
+ --dim: #94a3b8;
+ --accent: #38bdf8;
+ --accent-2: #7dd3fc;
+ --green: #34d399;
+ --red: #f87171;
+ --amber: #fbbf24;
 }
 
 * {
@@ -158,9 +158,9 @@ button.chip {
 }
 
 .banner-info {
-  background: rgba(79, 209, 197, 0.1);
-  color: #a7f3ea;
-  border-bottom: 1px solid rgba(79, 209, 197, 0.3);
+  background: rgba(56, 189, 248, 0.1);
+  color: #bae6fd;
+  border-bottom: 1px solid rgba(56, 189, 248, 0.3);
 }
 
 /* ── layout ─────────────────────────────────────────────── */
@@ -197,7 +197,7 @@ button.chip {
 }
 
 .card-confirm {
-  border-color: rgba(124, 140, 248, 0.5);
+  border-color: rgba(125, 211, 252, 0.5);
 }
 
 .card-head {
@@ -388,7 +388,7 @@ button.chip {
 }
 
 .side-btn.active {
-  background: rgba(79, 209, 197, 0.12);
+  background: rgba(56, 189, 248, 0.12);
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -468,8 +468,8 @@ button.chip {
 }
 
 .plan {
-  background: rgba(124, 140, 248, 0.08);
-  border: 1px solid rgba(124, 140, 248, 0.35);
+  background: rgba(125, 211, 252, 0.08);
+  border: 1px solid rgba(125, 211, 252, 0.35);
   border-radius: 9px;
   padding: 10px 12px;
   font-size: 13.5px;
@@ -515,7 +515,7 @@ button.chip {
 
 .btn-primary {
   background: var(--accent);
-  color: #05201d;
+  color: #082f49;
 }
 
 .btn-secondary {
@@ -591,7 +591,7 @@ button.chip {
 }
 
 .slippage-preset.active {
-  background: rgba(79, 209, 197, 0.12);
+  background: rgba(56, 189, 248, 0.12);
   border-color: var(--accent);
   color: var(--accent);
 }
@@ -748,7 +748,7 @@ button.chip {
   content: '';
   position: absolute;
   inset: -120px -200px 0;
-  background: radial-gradient(520px 260px at 50% 0%, rgba(79, 209, 197, 0.12), transparent 70%);
+  background: radial-gradient(520px 260px at 50% 0%, rgba(56, 189, 248, 0.12), transparent 70%);
   pointer-events: none;
   z-index: -1;
 }
