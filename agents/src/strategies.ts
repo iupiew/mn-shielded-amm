@@ -144,6 +144,58 @@ export const ALL_STRATEGIES: readonly (() => Strategy)[] = [
   () => randomBaseline(),
 ];
 
+/**
+ * Catalog entry for plug'n'play discovery — what `mn-amm agent strategies`
+ * lists and what `agent run --strategy <id>` resolves against. `agentId` is
+ * the short slug used for history files (`agents/<id>.jsonl`), live.json
+ * sessions and trade-journal attribution.
+ */
+export interface StrategyMeta {
+  readonly id: string;
+  readonly agentId: string;
+  readonly label: string;
+  readonly blurb: string;
+  /** Suggested starting allocation (units of each color), minted once at session start. */
+  readonly defaultCapitalA: bigint;
+  readonly defaultCapitalB: bigint;
+  create(): Strategy;
+}
+
+export const STRATEGY_REGISTRY: readonly StrategyMeta[] = [
+  {
+    id: 'market-maker',
+    agentId: 'mm',
+    label: 'market-maker',
+    blurb: 'Quotes both sides: sells A when price is above its recent average, buys when below. Small 25k clips, wide coverage.',
+    defaultCapitalA: 500_000n,
+    defaultCapitalB: 500_000n,
+    create: () => marketMaker(),
+  },
+  {
+    id: 'mean-reversion',
+    agentId: 'mr',
+    label: 'mean-reversion',
+    blurb: 'Waits for a bigger (±1%) dislocation from the running average, then fades it with larger 80k clips. Fewer, bigger trades.',
+    defaultCapitalA: 500_000n,
+    defaultCapitalB: 500_000n,
+    create: () => meanReversion(),
+  },
+  {
+    id: 'random',
+    agentId: 'rnd',
+    label: 'random baseline',
+    blurb: 'Control group: random side and size (≤40k) on 35% of ticks. A real strategy should beat it over time.',
+    defaultCapitalA: 500_000n,
+    defaultCapitalB: 500_000n,
+    create: () => randomBaseline(),
+  },
+];
+
+/** Look up catalog metadata by strategy id (or agent slug, e.g. "mm"). */
+export function strategyMeta(id: string): StrategyMeta | undefined {
+  return STRATEGY_REGISTRY.find((m) => m.id === id || m.agentId === id);
+}
+
 function average(values: readonly number[]): number | null {
   const priced = values.filter((v) => Number.isFinite(v) && v > 0);
   if (priced.length === 0) return null;

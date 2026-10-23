@@ -63,6 +63,12 @@ export interface AgentRunnerOptions {
   readonly tickMs: number;
   readonly seed: number;
   readonly log: (msg: string) => void;
+  /**
+   * Allow the runner to faucet itself when both sides are dust (the
+   * multi-agent demo's capital model). Sessions with an explicit allocation
+   * leave this off — the agent trades only what it was given.
+   */
+  readonly topup?: boolean;
 }
 
 export interface AgentReport {
@@ -75,6 +81,18 @@ export interface AgentReport {
   readonly errors: number;
   readonly startWorthA: number;
   readonly endWorthA: number;
+}
+
+/** Live counters + the most recent decision — feeds live.json heartbeats. */
+export interface AgentStatus {
+  readonly id: string;
+  readonly running: boolean;
+  readonly ticks: number;
+  readonly actions: number;
+  readonly swaps: number;
+  readonly faucets: number;
+  readonly errors: number;
+  readonly lastDecision: { readonly kind: string; readonly reason: string; readonly ts: number } | null;
 }
 
 export interface NetWorthSample {
@@ -94,6 +112,7 @@ export class AgentRunner {
   private loop?: Promise<void>;
   private readonly counters = { ticks: 0, actions: 0, swaps: 0, faucets: 0, errors: 0 };
   private startWorth = 0;
+  private lastDecision: AgentStatus['lastDecision'] = null;
 
   constructor(private readonly opts: AgentRunnerOptions) {
     this.id = opts.wallet.id;
@@ -131,6 +150,39 @@ export class AgentRunner {
     this.running = false;
     await this.loop?.catch(() => undefined);
     this.node?.close();
+  }
+
+  /**
+   * Capital allocation: mint exactly the given amounts to this agent's wallet
+   * via the faucet circuit, journaled as a faucet event. Called once at
+   * session start, before the tick loop — the allocated coins are the entire
+   * budget when `topup` is off.
+   */
+  async allocate(capitalA: bigint, capitalB: bigint): Promise<void> {
+    const pool = await this.api().poolState();
+    await this.opts.proveGate.run(() => this.api().faucet({ amountA: capitalA, amountB: capitalB }));
+    this.counters.faucets += 1;
+    await this.opts.journal.record({ agent: this.id, kind: 'faucet', price: samplePrice(stateToSample(pool)) ?? 0 });
+    this.opts.log(`[${this.id}] allocated ${capitalA} A + ${capitalB} B`);
+    await this.refreshCoins();
+  }
+
+  /** Live counters + last decision for heartbeats / `agent status`. */
+  status(): AgentStatus {
+    return {
+      id: this.id,
+      running: this.running,
+      ticks: this.counters.ticks,
+      actions: this.counters.actions,
+      swaps: this.counters.swaps,
+      faucets: this.counters.faucets,
+      errors: this.counters.errors,
+      lastDecision: this.lastDecision,
+    };
+  }
+
+  private recordDecision(kind: string, reason: string): void {
+    this.lastDecision = { kind, reason, ts: Date.now() };
   }
 
   async report(): Promise<AgentReport> {
@@ -187,20 +239,25 @@ export class AgentRunner {
       recentPrices: this.opts.priceFeed.recent(),
       rng: this.rng,
     };
-    // Top-up first when both sides are dust — strategy decisions need inventory.
-    const topUp = maybeFaucet(ctx);
-    if (topUp && topUp.kind === 'faucet') {
-      await this.opts.proveGate.run(() =>
-        this.api().faucet({ amountA: topUp.amountA, amountB: topUp.amountB }),
-      );
-      this.counters.faucets += 1;
-      this.counters.actions += 1;
-      await this.opts.journal.record({ agent: this.id, kind: 'faucet', price: ctx.price ?? 0 });
-      this.opts.log(`[${this.id}] faucet ${topUp.amountA} A+B (${topUp.reason})`);
-      await this.refreshCoins();
-      return;
+    // Top-up first when both sides are dust — but only in self-faucet mode
+    // (the demo); allocated sessions trade only what they were given.
+    if (this.opts.topup) {
+      const topUp = maybeFaucet(ctx);
+      if (topUp && topUp.kind === 'faucet') {
+        await this.opts.proveGate.run(() =>
+          this.api().faucet({ amountA: topUp.amountA, amountB: topUp.amountB }),
+        );
+        this.counters.faucets += 1;
+        this.counters.actions += 1;
+        this.recordDecision('faucet', topUp.reason);
+        await this.opts.journal.record({ agent: this.id, kind: 'faucet', price: ctx.price ?? 0 });
+        this.opts.log(`[${this.id}] faucet ${topUp.amountA} A+B (${topUp.reason})`);
+        await this.refreshCoins();
+        return;
+      }
     }
     const decision = this.opts.strategy.decide(ctx);
+    this.recordDecision(decision.kind, decision.reason);
     if (decision.kind !== 'swap') return;
     // Proves serialize through the shared gate: one in-flight action across
     // all agents (the localnet proof server has a single worker anyway, and
