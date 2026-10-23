@@ -47,21 +47,25 @@ const apiRequire = createRequire(join(root, 'api', 'package.json'));
 
 /**
  * Dev-only: serve keys/*.prover (~195 MiB, too big for Workers assets)
- * straight from contract/managed on demand. Prod builds don't include them —
- * see scripts/sync-ui-zk.mjs.
+ * straight from contract/managed on demand. Prod builds don't include the
+ * .prover files (see scripts/sync-ui-zk.mjs) but DO ship the 2 KiB .verifier
+ * files, so this middleware mirrors that split: .prover + .verifier both
+ * served here.
  */
 function zkKeysDevServer(repoRoot: string): Plugin {
   const keysDir = join(repoRoot, 'contract', 'managed', 'pool', 'keys');
   const circuits = new Set([
     'addLiquidity', 'faucet', 'pause', 'removeLiquidity', 'seed', 'swap', 'unpause',
   ]);
+  const extensions = ['.prover', '.verifier'] as const;
   return {
     name: 'amm-zk-keys-dev-server',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use('/contract/compiled/pool/keys', (req, res) => {
         const name = (req.url ?? '').split('?')[0]?.replace(/^\//, '') ?? '';
-        const ok = name.endsWith('.prover') && circuits.has(name.slice(0, -'.prover'.length));
+        const ext = extensions.find((e) => name.endsWith(e));
+        const ok = ext !== undefined && circuits.has(name.slice(0, -ext.length));
         if (!ok || !existsSync(join(keysDir, name))) {
           res.statusCode = 404;
           res.end();
