@@ -16,9 +16,11 @@ interface HeaderProps {
   readonly copied: boolean;
   readonly onRescan: () => void;
   readonly onCopyContract: () => void;
+  /** Brand click → landing. */
+  readonly onHome?: () => void;
 }
 
-export function Header({ amm, connecting, elapsed, wallets, pool, copied, onRescan, onCopyContract }: HeaderProps) {
+export function Header({ amm, connecting, elapsed, wallets, pool, copied, onRescan, onCopyContract, onHome }: HeaderProps) {
   const walletChip = (() => {
     if (connecting) {
       return (
@@ -54,8 +56,16 @@ export function Header({ amm, connecting, elapsed, wallets, pool, copied, onResc
   return (
     <header className="header">
       <div className="brand">
-        <span className="brand-mark">◈</span>
-        <span className="brand-name">Midnight AMM</span>
+        <button
+          type="button"
+          onClick={onHome}
+          title="Back to the landing page"
+          data-testid="brand-home"
+          className="flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-base font-semibold text-inherit font-[inherit]"
+        >
+          <span className="brand-mark">◈</span>
+          <span className="brand-name">Midnight AMM</span>
+        </button>
       </div>
       <div className="header-right">
         <div className="chip muted" title="Midnight network">

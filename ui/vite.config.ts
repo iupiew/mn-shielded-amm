@@ -1,6 +1,7 @@
 import { createReadStream, existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -40,6 +41,9 @@ function historyDevServer(repoRoot: string): Plugin {
     },
   };
 }
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const apiRequire = createRequire(join(root, 'api', 'package.json'));
 
 /**
  * Dev-only: serve keys/*.prover (~195 MiB, too big for Workers assets)
@@ -108,14 +112,33 @@ export default defineConfig({
     {
       name: 'wasm-module-resolver',
       resolveId(source, importer) {
-        if (
-          source === '@midnight-ntwrk/onchain-runtime-v3' &&
-          importer &&
-          importer.includes('@midnight-ntwrk/compact-runtime')
-        ) {
+        if (source !== '@midnight-ntwrk/onchain-runtime-v3' || !importer) return null;
+        // Build path (pre-pnpm behavior): compact-runtime's bare import stays a
+        // bare module id so rollup's manualChunks can group it.
+        if (importer.includes('@midnight-ntwrk/compact-runtime')) {
           return { id: source, external: false, moduleSideEffects: true };
         }
-        return null;
+        // The package's exports map has a `browser`/`node` split: the node
+        // condition picks midnight_onchain_runtime_wasm_fs.js (readFileSync),
+        // which crashes in the browser. CJS require paths (protocol's
+        // onchain-runtime.cjs) resolve with node conditions, so pin every
+        // other importer to the *browser* glue sitting next to the copy the
+        // importer sees (pnpm nests per-package versions).
+        try {
+          const entry = createRequire(importer).resolve(source);
+          return join(dirname(entry), 'midnight_onchain_runtime_wasm.js');
+        } catch {
+          // Dev pre-bundled chunks (.vite/deps) have no node_modules context —
+          // resolve the runtime from compact-runtime's own nested copy
+          // (api/ owns compact-runtime; onchain itself is not a direct api dep).
+          try {
+            const crEntry = apiRequire.resolve('@midnight-ntwrk/compact-runtime');
+            const entry = createRequire(crEntry).resolve(source);
+            return join(dirname(entry), 'midnight_onchain_runtime_wasm.js');
+          } catch {
+            return null;
+          }
+        }
       },
     },
   ],

@@ -40,6 +40,7 @@ import { ChartTab } from './components/ChartTab';
 import { ConnectScreen } from './components/ConnectScreen';
 import { ErrorBanner } from './components/ErrorBanner';
 import { Header, type HeaderPool } from './components/Header';
+import { Landing } from './components/Landing';
 import { LiquidityTab } from './components/LiquidityTab';
 import { MintTab } from './components/MintTab';
 import { PoolsTab, type PoolSelection } from './components/PoolsTab';
@@ -72,6 +73,9 @@ function storeWalletKey(key: string): void {
 }
 
 export default function App() {
+  /** Two-view shell, no router: landing is the entry point, the app view hosts
+   *  the connect screen (when no wallet) or the dashboard. */
+  const [view, setView] = useState<'landing' | 'app'>('landing');
   const [wallets, setWallets] = useState<WalletInfo[]>([]);
   const [walletScanError, setWalletScanError] = useState<string | null>(null);
   const [amm, setAmm] = useState<BrowserAmm | null>(null);
@@ -410,6 +414,27 @@ export default function App() {
   }, []);
 
   const headerPool: HeaderPool | null = amm ? selected : null;
+  const goHome = () => setView('landing');
+
+  // ── render: landing ──────────────────────────────────────────────────────
+  if (view === 'landing') {
+    return (
+      <div className="app">
+        <Header
+          amm={amm}
+          connecting={connecting}
+          elapsed={elapsed}
+          wallets={wallets}
+          pool={null}
+          copied={copied}
+          onRescan={doRescan}
+          onCopyContract={() => void handleCopy(CONTRACT_ADDRESS)}
+          onHome={goHome}
+        />
+        <Landing ammConnected={amm !== null} onLaunch={() => setView('app')} />
+      </div>
+    );
+  }
 
   // ── render: connect screen ───────────────────────────────────────────────
   if (!amm) {
@@ -424,6 +449,7 @@ export default function App() {
           copied={copied}
           onRescan={doRescan}
           onCopyContract={() => void handleCopy(CONTRACT_ADDRESS)}
+          onHome={goHome}
         />
 
         {error && <ErrorBanner error={error} onClose={() => setError(null)} />}
@@ -454,6 +480,7 @@ export default function App() {
         copied={copied}
         onRescan={doRescan}
         onCopyContract={() => void handleCopy(selected.contract)}
+        onHome={goHome}
       />
 
       {error && <ErrorBanner key={error.raw} error={error} onClose={() => setError(null)} />}
