@@ -18,6 +18,13 @@ overrides:
   # @swc/core 1.16.x printSync rejects the AST vite-plugin-top-level-await
   # produces ("missing field `type`") — pin to the version npm-lockfile had.
   '@swc/core': 1.15.43
+  # midnight-js-protocol pins onchain-runtime-v3@3.0.0 (exact) while
+  # compact-runtime@0.16.0 resolves ^3.0.0 → 3.1.2. pnpm's strict isolation
+  # then loads TWO copies of the runtime WASM — two StateValue classes — and
+  # every scoped transaction dies with "expected instance of StateValue"
+  # (instanceof fails across modules). Unify on 3.1.2, the copy the generated
+  # contract wrapper already uses; upstream's ^3.0.0 declares 3.x compatible.
+  '@midnight-ntwrk/onchain-runtime-v3': 3.1.2
 
 # Native/verified builds this stack needs: esbuild (tui bundler), classic-level
 # (LevelDB binding — api private-state store), @swc/core + msgpackr-extract

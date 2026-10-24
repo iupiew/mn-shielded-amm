@@ -94,25 +94,47 @@ export async function deployPool(): Promise<string> {
   return parsed.address;
 }
 
+/** Retry `fn` until it succeeds or `timeoutMs` elapses; log one line per wait. */
+async function retryUntil<T>(what: string, timeoutMs: number, fn: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (Date.now() > deadline) throw err;
+      log(`waiting for ${what} (${err instanceof Error ? err.message.slice(0, 80) : err})…`);
+      await new Promise((r) => setTimeout(r, 3_000));
+    }
+  }
+}
+
 /** Mint A+B via the faucet and seed the pool (fresh-demo precondition). */
 export async function mintAndSeed(contract: string): Promise<void> {
   log('minting 1,000,000 A+B via faucet…');
   const { createNodeAmm } = await import('mn-amm-api/dist/api/src/amm/node.js');
-  const node = await createNodeAmm({
-    contractAddress: contract,
-    wallet: 'devnet-main',
-    networkId: process.env.AMM_NETWORK_ID ?? 'undeployed',
-    managedDir: process.env.AMM_MANAGED_DIR ?? 'contract/managed/pool',
-    // Distinct LevelDB store per in-process connection (one store is locked
-    // per handle, and each wallet needs its own private state anyway).
-    storeSuffix: '_mintseed',
-    // faucet()/seed() use the returned coins directly — no coin-cache reads.
-    syncWallet: false,
-  });
+  // On a fresh chain the indexer can answer HTTP seconds after deploy before
+  // the contract state is a usable StateValue — connect, faucet and seed all
+  // then die with "expected instance of StateValue". Retry each step until
+  // the state settles (once readable, the indexer only moves forward).
+  const node = await retryUntil('contract state (connect)', 90_000, () =>
+    createNodeAmm({
+      contractAddress: contract,
+      wallet: 'devnet-main',
+      networkId: process.env.AMM_NETWORK_ID ?? 'undeployed',
+      managedDir: process.env.AMM_MANAGED_DIR ?? 'contract/managed/pool',
+      // Distinct LevelDB store per in-process connection (one store is locked
+      // per handle, and each wallet needs its own private state anyway).
+      storeSuffix: '_mintseed',
+      // faucet()/seed() use the returned coins directly — no coin-cache reads.
+      syncWallet: false,
+    }),
+  );
   try {
-    const [coinA, coinB] = await node.api.faucet({ amountA: 1_000_000n, amountB: 1_000_000n });
+    const [coinA, coinB] = await retryUntil('faucet', 90_000, () =>
+      node.api.faucet({ amountA: 1_000_000n, amountB: 1_000_000n }),
+    );
     log(`minted A ${coinA.value} · B ${coinB.value} — seeding pool`);
-    const result = await node.api.seed(coinA, coinB);
+    const result = await retryUntil('seed', 90_000, () => node.api.seed(coinA, coinB));
     log(`pool seeded: initial LP ${result.initialLp} (tx ${result.txId.slice(0, 12)}…)`);
   } finally {
     node.close();
