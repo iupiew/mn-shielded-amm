@@ -50,10 +50,31 @@ command line and has killed the operator's shell tooling.
 
 ## Proof-server OOM / wedged proving (localnet)
 
-- Budget: one proof ≈ 1.5 GB peak; host has no swap. Compose already runs
-  `midnight-proof-server --num-workers 1` — do not raise concurrency on this
-  host. Check `free -m` before launching long E2E runs; kill stray heavy
+- Budget: one proof ≈ 1.5-1.6 GB peak; host is 7.85 GB RAM. Compose already
+  runs `midnight-proof-server --num-workers 1` — do not raise concurrency on
+  this host. Check `free -m` before launching long E2E runs; kill stray heavy
   processes only with user approval.
+- **Confirmed root cause (2026-10-27): the kernel OOM killer, not a manual
+  restart.** `journalctl --user | grep 'killed by the OOM killer'` recorded
+  **21 kills in 6 h, all on the proof-server** cgroup; dockerd logged
+  `restarting container … exitCode=137 manualRestart=false restartCount=18
+  restartPolicy={unless-stopped}`. Timeline (UTC):
+  03:00,03:16,03:21,03:23,03:28,03:30,03:34,03:36,03:39,04:08,04:13,04:16,04:18,04:20,04:22.
+  Indexer restarts (`index_wallets_task failed: pool timed out`) are
+  collateral from the same thrash. `systemd-oomd` is **not** installed —
+  these are direct kernel kills. A browser `TypeError: Failed to fetch`
+  during "Proving & submitting swap…" is the connection-refused window of a
+  recycle, not a CORS or contract bug (OPTIONS `/prove` → 200 with
+  `access-control-allow-origin`; POST `{}` → 400 with a readable body).
+- **Remedy: 2 GB swapfile** so the ~1.6 GB prove spike can page out instead
+  of being OOM-killed. Needs root; the block below is paste-into-your-own-
+  terminal (an agent shell has no password TTY):
+  `sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab && swapon --show && df -h / | tail -1`
+  2 GB (not 4 GB) is deliberate: it leaves ~1.7 GB disk free, and proofs need
+  temp space. Verify with `free -m | sed -n 3p` showing a non-zero Swap row.
+  Reclaim first if disk is tight — `sudo journalctl --vacuum-size=150M`,
+  `sudo apt clean`, and unused dev caches (`~/.cache/pnpm`, `~/.npm/_npx`)
+  recovered ~3 GB here.
 - Symptom: RPC timeouts mid-prove, `docker inspect proof-server` shows a
   climbing `RestartCount`, RSS at multi-GB with `pcpu` ~0.
 - Recovery: `docker restart proof-server` — state is transient, no data loss.

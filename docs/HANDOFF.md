@@ -148,12 +148,19 @@ per wallet); preprod stays manual-NIGHT-per-wallet (no faucet). Shared feed:
    cache says owned). Fix: `mn dust register --wallet <w>` after moving the
    stale cache aside; restart the serve by explicit PID (never
    `pkill -f "mn serve"` — the pattern self-matches).
-4. **Proof-server OOM.** A single localnet proof peaks ~1.5 GB RAM; host has no
-   swap. Compose already runs `--num-workers 1`; multiple concurrent opencode
-   sessions pushed the host into reclaim (RPC timeouts, wedged proves). Fix:
-   free RAM first; recovery = `docker restart proof-server` (state is
-   transient). `docker inspect` may show `OOMKilled=false` after the restart
-   policy recycled it — check `RestartCount` + RSS instead.
+4. **Proof-server OOM — confirmed kernel OOM killer (2026-10-27).** A single
+   localnet proof peaks ~1.5-1.6 GB RAM on a 7.85 GB host that had **no swap**.
+   `journalctl --user` showed the proof-server cgroup killed **21× in 6 h**;
+   dockerd logged `exitCode=137 manualRestart=false restartCount=18`. The
+   irregular kill times track prove activity, not any operator action — an
+   earlier "someone restarted it" hypothesis was wrong. Indexer
+   `pool timed out` crashes are collateral. `docker inspect` shows
+   `OOMKilled=false` after the restart policy recycles it — use
+   `RestartCount` + RSS + the journal, not `OOMKilled`. A browser
+   `TypeError: Failed to fetch` mid-prove is the connection-refused window of
+   a recycle (CORS verified healthy). Remedy: a 2 GB swapfile so the spike
+   pages out — setup block in `docs/runbook.md`; until it is live, check
+   `free -m` before long E2E runs.
    **Preprod add-liquidity (2026-10-19):** the 76.7MB `addLiquidity.prover`
    kills the server at a variable 74-440 s into the prove, even with ~3.8 G
    available (swap 0) — allocation ceiling, not a timeout; no panic in

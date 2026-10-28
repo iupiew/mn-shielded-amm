@@ -42,6 +42,30 @@ something that actually bit us, with the fix that stuck.
 - A wedged `proof-server` between attempts surfaces client-side as
   `AbortError` or `socket hang up` — restart it and retry; these are not
   circuit errors.
+- **The OOM killer, not a human, recycled the proof-server 21× in 6 h
+  (2026-10-27).** `journalctl --user | grep 'killed by the OOM killer'` names
+  the proof-server cgroup every time; dockerd logs
+  `exitCode=137 manualRestart=false restartCount=18`. Kill times are
+  irregular because they track prove activity — that is what makes them look
+  like "someone restarted it". They were not. `systemd-oomd` is absent
+  (direct kernel kills), and `docker inspect` reports `OOMKilled=false` once
+  the restart policy has already recycled the container, so the journal is
+  the source of truth.
+- **A browser `TypeError: Failed to fetch` during "Proving & submitting
+  swap…" is a recycle, not a network/contract bug.** Confirm with
+  `curl -i -X OPTIONS http://127.0.0.1:6300/probe` (expect 200 +
+  `access-control-allow-origin`) — a bare POST returns a readable 400, so
+  CORS and reachability were healthy; the socket was simply refused for the
+  seconds the container was down.
+- **Swap is the structural fix, not "free RAM before every run".** A 2 GB
+  swapfile lets the ~1.6 GB prove spike page out instead of being killed;
+  2 GB (not 4 GB) is sized to leave ~1.7 GB disk free for proof temp files.
+  `fallocate`+`mkswap`+`swapon`+an `/etc/fstab` line, all behind `sudo`.
+  Verify with `free -m` showing a non-zero Swap row before an E2E run.
+- **`pkill -f` self-matches.** A pattern that also appears in the shell's own
+  command line kills the shell running it — use a bracketed regex
+  (`chromiu[m]`) and keep the literal string out of `echo` text in the same
+  command.
 
 ## Wallet & chain operations
 
