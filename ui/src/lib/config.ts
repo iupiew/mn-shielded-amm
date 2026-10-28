@@ -11,7 +11,56 @@ export const CONTRACT_ADDRESS =
   (import.meta.env.VITE_MN_CONTRACT_ADDRESS as string | undefined) ||
   '763da12c33dd0e770ecc53c1bad8ac4be4f0ff26bba51050697b73ec7a2a8089';
 
-export const NETWORK_ID = 'preprod';
+/**
+ * Network selection via env. 'preprod' (default) connects to the deployed
+ * preprod pool; 'undeployed' targets a local `mn localnet up` node (the
+ * Midnight connector's id for the dev chain — demo:agents:ui sets this).
+ * VITE_MN_NETWORK=localnet is accepted as a readable alias for 'undeployed'.
+ */
+const rawNetwork = (import.meta.env.VITE_MN_NETWORK as string | undefined) || 'preprod';
+export const NETWORK_ID = rawNetwork === 'localnet' ? 'undeployed' : rawNetwork;
+
+/** User-facing network label for chips/badges ('undeployed' shows as 'localnet'). */
+export const NETWORK_LABEL = NETWORK_ID === 'undeployed' ? 'localnet' : NETWORK_ID;
+
+export interface NetworkOption {
+  readonly id: string;
+  readonly label: string;
+  readonly enabled: boolean;
+}
+
+/** Connect-screen picker options. Mainnet is listed but disabled (dApp is preprod/localnet only). */
+export const NETWORK_OPTIONS: readonly NetworkOption[] = [
+  { id: 'mainnet', label: 'mainnet', enabled: false },
+  { id: 'preprod', label: 'preprod', enabled: true },
+  { id: 'undeployed', label: 'localnet', enabled: true },
+];
+
+/** Normalize a wallet-reported network id ('localnet', 'Preprod', …) to our ids. */
+export function normalizeNetworkId(raw: string): string {
+  const id = raw.trim().toLowerCase();
+  if (id === 'localnet') return 'undeployed';
+  return id;
+}
+
+/** User-facing label for a normalized network id. */
+export function networkLabel(id: string): string {
+  return id === 'undeployed' ? 'localnet' : id;
+}
+
+/**
+ * Explicit indexer endpoints for the browser connect path. On localnet the
+ * wallet's getConfiguration() still points at its preprod defaults, so the
+ * local node's indexer (http://127.0.0.1:8088/api/v4/graphql + /ws) is passed
+ * through explicitly and skips the decommissioned-host rewrite. Unset on
+ * preprod → wallet config (Blockfrost rewrite handled in browser.ts).
+ */
+export const INDEXER_URI =
+  (import.meta.env.VITE_MN_INDEXER_URI as string | undefined) ||
+  (NETWORK_ID === 'undeployed' ? 'http://127.0.0.1:8088/api/v4/graphql' : undefined);
+export const INDEXER_WS_URI =
+  (import.meta.env.VITE_MN_INDEXER_WS_URI as string | undefined) ||
+  (NETWORK_ID === 'undeployed' ? 'ws://127.0.0.1:8088/api/v4/graphql/ws' : undefined);
 
 /**
  * Blockfrost token for the post-decommission preprod indexer (old
@@ -22,12 +71,15 @@ export const BLOCKFROST_PROJECT_ID =
   (import.meta.env.VITE_MN_BLOCKFROST_PROJECT_ID as string | undefined) || undefined;
 
 /**
- * Proof server for in-browser proving. Unset → whatever the wallet's
- * getConfiguration() reports, else the hosted ProofStation. Point at the
- * local proof server (http://127.0.0.1:6300 — CORS-open) to dodge the
- * hosted gateway's 524 timeouts on the big faucet/swap proving keys.
+ * Proof server for in-browser proving. Unset on preprod → whatever the
+ * wallet's getConfiguration() reports, else the hosted ProofStation. On
+ * localnet defaults to the local proof server (http://127.0.0.1:6300 —
+ * CORS-open), which dodges both hosted 524 timeouts and the hosted
+ * prover's refusal to serve the dev chain's proving keys.
  */
-export const PROVER_URI = (import.meta.env.VITE_MN_PROVER_URI as string | undefined) || undefined;
+export const PROVER_URI =
+  (import.meta.env.VITE_MN_PROVER_URI as string | undefined) ||
+  (NETWORK_ID === 'undeployed' ? 'http://127.0.0.1:6300' : undefined);
 
 /**
  * Base URL for zk artifacts (verifier/zkir + keys/*.prover). Defaults to

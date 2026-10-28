@@ -83,6 +83,14 @@ export interface BrowserAmmOptions {
   /** Blockfrost project id — required when the wallet config references the decommissioned preprod indexer. */
   readonly indexerProjectId?: string;
   /**
+   * Explicit indexer HTTP+WS endpoints. When BOTH are set they win over the
+   * wallet's getConfiguration() and skip the decommissioned-host rewrite —
+   * the browser connect path for a localnet node
+   * (http://127.0.0.1:8088/api/v4/graphql + /ws).
+   */
+  readonly indexerUri?: string;
+  readonly indexerWsUri?: string;
+  /**
    * Proof server for in-browser proving. Overrides the wallet's
    * getConfiguration().proverServerUri; unset → wallet config, else the
    * hosted ProofStation. Point at the local proof server
@@ -97,6 +105,8 @@ export interface BrowserAmm {
   readonly wallet: WalletInfo;
   readonly vault: Vault;
   readonly networkId: string;
+  /** Network id the wallet actually reports via getConfiguration() (post-connect truth). */
+  readonly walletNetworkId: string;
   readonly contractAddress: ContractAddress;
 }
 
@@ -117,6 +127,30 @@ export function listWallets(): WalletInfo[] {
 
 function isCompatible(api: InitialAPI | undefined): api is InitialAPI {
   return !!api && typeof api.apiVersion === 'string' && api.apiVersion.startsWith(COMPATIBLE_CONNECTOR_API_VERSION_PREFIX);
+}
+
+/**
+ * Flatten nested wallet rejections (Effect FiberFailure → Cause → failure)
+ * into a readable string. Plain String(err) on these yields a bare "Error"
+ * because the human message sits on `cause.failure.message`, not `message`.
+ */
+function describeWalletError(err: unknown): string {
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur !== null && typeof cur === 'object' && !seen.has(cur)) {
+    seen.add(cur);
+    const rec = cur as { message?: unknown; _tag?: unknown; cause?: unknown; failure?: unknown };
+    const message = typeof rec.message === 'string' ? rec.message : '';
+    if (message) {
+      const tag = typeof rec._tag === 'string' ? `${rec._tag}: ` : '';
+      parts.push(tag + message);
+    }
+    const next = rec.cause ?? rec.failure;
+    if (next === undefined || next === null || typeof next !== 'object') break;
+    cur = next;
+  }
+  return parts.join(' <- ') || String(err);
 }
 
 function pickInitialAPI(walletKey?: string): { key: string; api: InitialAPI } {
@@ -183,10 +217,20 @@ export async function createBrowserAmm(options: BrowserAmmOptions): Promise<Brow
   setNetworkId(networkId);
 
   const { key, api: initial } = pickInitialAPI(options.walletKey);
+  if ((networkId === 'undeployed' || networkId === 'localnet') && initial.rdns === PREFERRED_WALLET_RDNS) {
+    throw new Error(
+      `${initial.name || '1AM'} only supports preprod and cannot connect to '${networkId}' — use a localnet-capable wallet (e.g. Lace set to Undeployed) or run the dashboard against preprod.`,
+    );
+  }
   const connected = await initial.connect(networkId);
 
   const config = await connected.getConfiguration();
-  const { indexerUri, indexerWsUri } = resolveIndexerUris(config, options.indexerProjectId);
+  const reported = (config.networkId || networkId).trim().toLowerCase();
+  const walletNetworkId = reported === 'localnet' ? 'undeployed' : reported;
+  const { indexerUri, indexerWsUri } =
+    options.indexerUri && options.indexerWsUri
+      ? { indexerUri: options.indexerUri, indexerWsUri: options.indexerWsUri }
+      : resolveIndexerUris(config, options.indexerProjectId);
   const proverServerUri = options.proverServerUri || config.proverServerUri || FALLBACK_PROVER_SERVER_URI;
 
   const addresses = await connected.getShieldedAddresses();
@@ -272,7 +316,7 @@ export async function createBrowserAmm(options: BrowserAmmOptions): Promise<Brow
           return await attempt();
         } catch (err2) {
           const totalMs = Math.round(performance.now() - started);
-          throw new Error(`wallet.balanceUnsealedTransaction failed after ${totalMs}ms: ${String(err2)}`, {
+          throw new Error(`wallet.balanceUnsealedTransaction failed after ${totalMs}ms: ${describeWalletError(err2)}`, {
             cause: err2,
           });
         }
@@ -284,7 +328,9 @@ export async function createBrowserAmm(options: BrowserAmmOptions): Promise<Brow
         await connected.submitTransaction(toHex(tx.serialize()));
       } catch (err) {
         const elapsedMs = Math.round(performance.now() - started);
-        throw new Error(`wallet.submitTransaction failed after ${elapsedMs}ms: ${String(err)}`, { cause: err });
+        throw new Error(`wallet.submitTransaction failed after ${elapsedMs}ms: ${describeWalletError(err)}`, {
+          cause: err,
+        });
       }
       return tx.identifiers()[0];
     },
@@ -324,6 +370,7 @@ export async function createBrowserAmm(options: BrowserAmmOptions): Promise<Brow
     },
     vault,
     networkId,
+    walletNetworkId,
     contractAddress: options.contractAddress,
   };
 }

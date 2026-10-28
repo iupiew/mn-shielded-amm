@@ -32,6 +32,7 @@ import {
   NETWORK_ID,
   connectWallet,
   getAvailableWallets,
+  networkLabel,
   type BrowserAmm,
   type WalletInfo,
 } from './lib/wallet';
@@ -84,6 +85,8 @@ export default function App() {
   const [walletScanError, setWalletScanError] = useState<string | null>(null);
   const [amm, setAmm] = useState<BrowserAmm | null>(null);
   const [connecting, setConnecting] = useState(false);
+  /** Connect-hint network chosen on the connect screen (mainnet is listed but disabled). */
+  const [selectedNetwork, setSelectedNetwork] = useState<string>(NETWORK_ID);
 
   const [pool, setPool] = useState<PoolState | null>(null);
   const [poolError, setPoolError] = useState<string | null>(null);
@@ -263,7 +266,7 @@ export default function App() {
       setError(null);
       setInfo(null);
       try {
-        const instance = await connectWallet({ walletKey });
+        const instance = await connectWallet({ walletKey, networkId: selectedNetwork });
         storeWalletKey(instance.wallet.key);
         setAmm(instance);
         // Reads (colors/paused/pool/balance) are local or state-based — no view txs.
@@ -276,7 +279,7 @@ export default function App() {
         setConnecting(false);
       }
     },
-    [loadPool, loadBalance, loadPaused],
+    [loadPool, loadBalance, loadPaused, selectedNetwork],
   );
 
   const doRescan = useCallback(() => {
@@ -418,6 +421,9 @@ export default function App() {
   }, []);
 
   const headerPool: HeaderPool | null = amm ? selected : null;
+  /** Network label: prefer what the wallet actually reports after connect. */
+  const activeNetworkLabel = networkLabel(amm?.walletNetworkId ?? selectedNetwork);
+  const networkMismatch = Boolean(amm && amm.walletNetworkId && amm.walletNetworkId !== selectedNetwork);
   const goHome = () => {
     setView('landing');
     setWatchMode(false);
@@ -437,6 +443,8 @@ export default function App() {
           wallets={wallets}
           pool={null}
           copied={copied}
+          network={activeNetworkLabel}
+          networkMismatch={networkMismatch}
           onRescan={doRescan}
           onCopyContract={() => void handleCopy(CONTRACT_ADDRESS)}
           onHome={goHome}
@@ -468,6 +476,8 @@ export default function App() {
           wallets={wallets}
           pool={null}
           copied={copied}
+          network={activeNetworkLabel}
+          networkMismatch={networkMismatch}
           onRescan={doRescan}
           onCopyContract={() => void handleCopy(CONTRACT_ADDRESS)}
           onHome={goHome}
@@ -481,6 +491,8 @@ export default function App() {
           elapsed={elapsed}
           walletScanError={walletScanError}
           copied={copied}
+          selectedNetwork={selectedNetwork}
+          onSelectNetwork={setSelectedNetwork}
           onConnect={(walletKey) => void doConnect(walletKey)}
           onRescan={doRescan}
           onCopyContract={() => void handleCopy(CONTRACT_ADDRESS)}
@@ -499,9 +511,12 @@ export default function App() {
         wallets={wallets}
         pool={headerPool}
         copied={copied}
+        network={activeNetworkLabel}
+        networkMismatch={networkMismatch}
         onRescan={doRescan}
         onCopyContract={() => void handleCopy(selected.contract)}
         onHome={goHome}
+        watchMode={watchMode}
       />
 
       {error && <ErrorBanner key={error.raw} error={error} onClose={() => setError(null)} />}
@@ -575,7 +590,7 @@ export default function App() {
 
       <footer className="footer">
         <span>
-          Shielded constant-product AMM · all logic in <code>api/</code> · {NETWORK_ID} · dry-run until confirmed
+          Shielded constant-product AMM · all logic in <code>api/</code> · {activeNetworkLabel} · dry-run until confirmed
         </span>
       </footer>
     </div>

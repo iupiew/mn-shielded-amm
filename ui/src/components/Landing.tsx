@@ -1,4 +1,4 @@
-import { Button } from './ui/button';
+import { NETWORK_LABEL } from '../lib/wallet';
 
 interface LandingProps {
   readonly ammConnected: boolean;
@@ -17,7 +17,7 @@ const FEATURES = [
   },
   {
     title: 'Built for agents',
-    body: 'The same pool speaks one JSON API to the CLI, the MCP server and the strategy bots — automate against live preprod.',
+    body: 'The same pool speaks one JSON API to the CLI, the MCP server and the strategy bots — automate against the live pool.',
   },
 ];
 
@@ -25,7 +25,7 @@ export function Landing({ ammConnected, onLaunch, onWatch }: LandingProps) {
   return (
     <main className="landing">
       <section className="landing-hero">
-        <span className="landing-badge">Midnight · preprod</span>
+        <span className={`landing-badge chip-net-${NETWORK_LABEL}`}>Midnight · {NETWORK_LABEL}</span>
         <h1 className="landing-title">
           Trade on a <span className="landing-title-accent">shielded</span> AMM
         </h1>
@@ -34,12 +34,12 @@ export function Landing({ ammConnected, onLaunch, onWatch }: LandingProps) {
           reserves only — who traded, how much, and when stays private.
         </p>
         <div className="landing-actions">
-          <Button size="lg" onClick={onLaunch} data-testid="launch-dashboard">
+          <button type="button" className="btn btn-primary btn-lg" onClick={onLaunch} data-testid="launch-dashboard">
             {ammConnected ? 'Open dashboard' : 'Launch dashboard'}
-          </Button>
-          <Button size="lg" variant="outline" onClick={onWatch} data-testid="watch-demo">
+          </button>
+          <button type="button" className="btn btn-secondary btn-lg" onClick={onWatch} data-testid="watch-demo">
             Watch live demo
-          </Button>
+          </button>
         </div>
       </section>
 

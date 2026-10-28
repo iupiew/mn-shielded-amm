@@ -1,5 +1,5 @@
 import { truncHex } from '../lib/format';
-import { NETWORK_ID, type BrowserAmm, type WalletInfo } from '../lib/wallet';
+import { type BrowserAmm, type WalletInfo } from '../lib/wallet';
 
 export interface HeaderPool {
   readonly name: string;
@@ -14,13 +14,19 @@ interface HeaderProps {
   /** Selected pool chip — connected view only (`null` hides it). */
   readonly pool: HeaderPool | null;
   readonly copied: boolean;
+  /** Network label to display (wallet-reported once connected, else the picked one). */
+  readonly network: string;
+  /** True when the wallet reports a network different from the picked connect target. */
+  readonly networkMismatch?: boolean;
   readonly onRescan: () => void;
   readonly onCopyContract: () => void;
   /** Brand click → landing. */
   readonly onHome?: () => void;
+  /** Watch-only session (no wallet expected) — the empty-wallet chip goes muted instead of red. */
+  readonly watchMode?: boolean;
 }
 
-export function Header({ amm, connecting, elapsed, wallets, pool, copied, onRescan, onCopyContract, onHome }: HeaderProps) {
+export function Header({ amm, connecting, elapsed, wallets, pool, copied, network, networkMismatch, onRescan, onCopyContract, onHome, watchMode }: HeaderProps) {
   const walletChip = (() => {
     if (connecting) {
       return (
@@ -42,6 +48,14 @@ export function Header({ amm, connecting, elapsed, wallets, pool, copied, onResc
       return (
         <div className="chip muted" data-testid="wallets-detected">
           {wallets.length} wallet{wallets.length > 1 ? 's' : ''} detected
+        </div>
+      );
+    }
+    if (watchMode) {
+      return (
+        <div className="chip muted" data-testid="watch-only-chip" title="History-fed demo view — no wallet attached">
+          <span className="dot dot-amber" />
+          watch-only
         </div>
       );
     }
@@ -68,8 +82,17 @@ export function Header({ amm, connecting, elapsed, wallets, pool, copied, onResc
         </button>
       </div>
       <div className="header-right">
-        <div className="chip muted" title="Midnight network">
-          {NETWORK_ID}
+        <div
+          className={`chip muted chip-net-${network}`}
+          title={networkMismatch ? `Wallet reports ${network} — connect target differs` : `Midnight network: ${network}`}
+          data-testid="network-chip"
+        >
+          {network}
+          {networkMismatch && (
+            <span className="badge badge-amber" data-testid="network-mismatch">
+              mismatch
+            </span>
+          )}
         </div>
         {pool && (
           <button
