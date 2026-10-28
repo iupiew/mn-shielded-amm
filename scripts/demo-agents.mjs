@@ -10,7 +10,11 @@
  *      deploys + seeds its own pool unless AMM_CONTRACT/--contract is given,
  *      then faucets the capital and trades each tick
  *   4. parse the printed `session contract: <hex>` and poll the same pool via
- *      the CLI (`mn-amm pool-state`) so the demo proves CLI↔UI time sync
+ *      the CLI (`mn-amm pool-state`) so the demo proves CLI↔UI time sync.
+ *      Once the session ticks, schedule executed CLI swaps as external flow —
+ *      a quiet pool never moves on its own (the market-maker would hold
+ *      "inside band" forever), the swaps journal as agent:'cli' in the
+ *      dashboard feed, and the agent's mean then re-centers on the new price
  *   5. on exit, print the results table and the CLI-vs-UI price comparison
  *
  * Usage: node scripts/demo-agents.mjs [--with-ui] [--strategy market-maker]
@@ -19,7 +23,7 @@
  * Env:   AMM_HISTORY_DIR (default history)
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, renameSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { join, isAbsolute } from 'node:path';
 
@@ -75,16 +79,59 @@ function tcpOpen(host, port, timeoutMs = 1_500) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** One DApp-Connector round-trip: is the serve answering wallet requests? */
+function serveRoundTrip(url, timeoutMs = 5_000) {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(url);
+    const done = (ok) => {
+      try { ws.close(); } catch { /* already closed */ }
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    ws.addEventListener('open', () => ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getShieldedAddresses', params: {} })));
+    ws.addEventListener('message', () => { clearTimeout(timer); done(true); });
+    ws.addEventListener('error', () => { clearTimeout(timer); done(false); });
+  });
+}
+
 function sh(cmd, args, opts = {}) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd: REPO, ...opts });
+    const { timeout, ...rest } = opts;
+    const child = spawn(cmd, args, { cwd: REPO, ...rest });
     let stdout = '';
     let stderr = '';
+    let timedOut = false;
+    const timer = timeout
+      ? setTimeout(() => {
+          timedOut = true;
+          child.kill('SIGTERM');
+        }, timeout)
+      : null;
     child.stdout?.on('data', (c) => (stdout += c));
     child.stderr?.on('data', (c) => (stderr += c));
-    child.on('error', (err) => resolve({ ok: false, code: null, stdout, stderr: `${stderr}${err.message}` }));
-    child.on('close', (code) => resolve({ ok: code === 0, code, stdout, stderr }));
+    const settle = (extra) => {
+      if (timer) clearTimeout(timer);
+      resolve({ ok: false, code: null, stdout, stderr, timedOut, timeout, ...extra });
+    };
+    child.on('error', (err) => settle({ stderr: `${stderr}${err.message}` }));
+    child.on('close', (code, signal) => {
+      if (timer) clearTimeout(timer);
+      resolve({ ok: code === 0, code, signal, stdout, stderr, timedOut, timeout });
+    });
   });
+}
+
+/** Failure text for a sh() result: captured output plus why it failed (timeouts/kills leave stderr empty). */
+function shReason(r, n = 200) {
+  const out = (r.stderr || r.stdout || '').trim();
+  const why = r.timedOut
+    ? `timed out after ${Math.round((r.timeout ?? 0) / 1000)}s`
+    : r.signal
+      ? `killed by ${r.signal}`
+      : r.code === null || r.code === undefined
+        ? 'spawn failed'
+        : `exit ${r.code}`;
+  return out ? `${out.slice(0, n)} (${why})` : why;
 }
 
 /** Last non-blank line matching `re` from a JSONL/JSON buffer, parsed. */
@@ -125,7 +172,8 @@ async function preflight() {
   if (!contract && !(await tcpOpen('127.0.0.1', 9932))) {
     log('operator serve :9932 down — starting `mn serve --approve-all --wallet devnet-main` (logs/serve-operator.log)');
     mkdirSync(join(REPO, 'logs'), { recursive: true });
-    const logFd = openSync(join(REPO, 'logs', 'serve-operator.log'), 'a');
+    // 'w': truncate on auto-start — the log only ever appends otherwise.
+    const logFd = openSync(join(REPO, 'logs', 'serve-operator.log'), 'w');
     const child = spawn('mn', ['serve', '--approve-all', '--wallet', 'devnet-main'], {
       cwd: REPO,
       detached: true,
@@ -133,10 +181,13 @@ async function preflight() {
     });
     child.unref();
     closeSync(logFd);
-    const deadline = Date.now() + 30_000;
-    while (!(await tcpOpen('127.0.0.1', 9932))) {
+    // Port-open isn't enough — the serve listens before the wallet syncs, and a
+    // deploy against a mid-sync serve fails (DUST_REQUIRED etc). Wait for a real
+    // DApp-Connector round-trip, up to ~60s.
+    const deadline = Date.now() + 60_000;
+    while (!(await serveRoundTrip('ws://127.0.0.1:9932'))) {
       if (Date.now() > deadline) {
-        log('operator serve did not open ws :9932 within 30s — see logs/serve-operator.log');
+        log('operator serve did not answer ws :9932 within 60s — see logs/serve-operator.log');
         process.exit(1);
       }
       await sleep(1_000);
@@ -156,11 +207,25 @@ async function preflight() {
 }
 
 function rotateHistory() {
+  const parent = join(historyDir, '..');
+  // Cap archives: keep the newest ARCHIVE_KEEP runs for comparison, delete
+  // older ones — rotation on every demo start used to pile up forever.
+  const ARCHIVE_KEEP = 2;
+  try {
+    const archives = readdirSync(parent)
+      .filter((name) => /^history\.archive-\d+$/.test(name))
+      .sort();
+    for (const stale of archives.slice(0, Math.max(0, archives.length - ARCHIVE_KEEP))) {
+      rmSync(join(parent, stale), { recursive: true, force: true });
+      log(`pruned old archive ${stale}`);
+    }
+  } catch {
+    /* best-effort prune */
+  }
   if (!existsSync(historyDir)) {
     mkdirSync(historyDir, { recursive: true });
     return;
   }
-  const parent = join(historyDir, '..');
   const archive = join(parent, `history.archive-${Date.now()}`);
   try {
     renameSync(historyDir, archive);
@@ -173,10 +238,12 @@ function rotateHistory() {
 
 /** Run `node cli/src/cli.ts pool-state --contract <hex> --json` once. */
 async function cliPoolState(hex) {
+  // 120 s: cold TS+WASM startup of the CLI plus the serve round-trip can
+  // stall past 60 s in the memory crunch right after a seed (run 3).
   const result = await sh(process.execPath, [join(REPO, 'cli', 'src', 'cli.ts'), 'pool-state', '--contract', hex, '--json'], {
-    timeout: 60_000,
+    timeout: 120_000,
   });
-  if (!result.ok) return { ok: false, error: result.stderr.slice(0, 200) };
+  if (!result.ok) return { ok: false, error: shReason(result) };
   try {
     const payload = JSON.parse(result.stdout);
     const a = Number(payload.reserveA);
@@ -185,6 +252,60 @@ async function cliPoolState(hex) {
   } catch {
     return { ok: false, error: `unparseable pool-state: ${result.stdout.slice(0, 120)}` };
   }
+}
+
+/**
+ * External flow for the watched pool: an executed CLI swap, scheduled after
+ * the agent's tick loop starts (capital already allocated — no prove
+ * contention with setup). Trades serialize behind each other, journal into
+ * history/trades.jsonl as agent:'cli' (the dashboard feed shows them next to
+ * the agent's own swaps), and kick the strategy's moving mean off a flat
+ * price. DEMO_CLI_TRADES=0 disables.
+ */
+const CLI_TRADES_MS = process.env.DEMO_CLI_TRADES === '0' ? [] : [15_000, 105_000];
+let cliTradeQueue = Promise.resolve();
+/** True while the trader runs a cli.ts process — the pool-state watcher skips its tick so only one heavy WASM-loaded spawn exists at a time. */
+let cliBusy = false;
+
+async function cliTrade(hex, index) {
+  cliBusy = true;
+  try {
+    await runCliTrade(hex, index);
+  } finally {
+    cliBusy = false;
+  }
+}
+
+async function runCliTrade(hex, index) {
+  const side = index % 2 === 0 ? 'AtoB' : 'BtoA';
+  const amount = '20000';
+  const cli = join(REPO, 'cli', 'src', 'cli.ts');
+  const label = `${side} ${amount} (${index + 1}/${CLI_TRADES_MS.length})`;
+  const dry = await sh(process.execPath, [cli, 'swap', side, amount, '--contract', hex, '--json'], { timeout: 60_000 });
+  let hasCoins = false;
+  try {
+    hasCoins = Boolean(JSON.parse(dry.stdout).spendableCoinAvailable);
+  } catch {
+    /* dry-run unparseable — faucet anyway */
+  }
+  if (!hasCoins) {
+    log(`cli trader: no spendable coins — minting via faucet`);
+    const mint = await sh(process.execPath, [cli, 'faucet', '--execute', '--contract', hex, '--json'], { timeout: 180_000 });
+    if (!mint.ok) log(`cli trader: faucet failed: ${shReason(mint, 160)}`);
+  }
+  log(`cli trader: swap ${label} --execute (external flow)…`);
+  const res = await sh(process.execPath, [cli, 'swap', side, amount, '--execute', '--contract', hex, '--json'], { timeout: 300_000 });
+  if (!res.ok) {
+    log(`cli trader: swap ${label} failed: ${shReason(res)}`);
+    return;
+  }
+  let tx = null;
+  try {
+    tx = JSON.parse(res.stdout).txId;
+  } catch {
+    /* tx id optional */
+  }
+  log(`cli trader: swap ${label} landed${tx ? ` (tx ${tx.slice(0, 12)}…)` : ''} — watch the agent react next tick`);
 }
 
 async function main() {
@@ -204,53 +325,131 @@ async function main() {
   if (topup) sessionArgs.push('--topup');
   const session = spawn(process.execPath, sessionArgs, { cwd: REPO });
 
-  let ui = null;
-  if (withUi) {
-    log('starting UI dev server (npm run dev, ui/) — watch mode: Landing → "Watch live demo"');
-    ui = spawn('npm', ['run', 'dev'], { cwd: join(REPO, 'ui') });
-  }
+  let poolContract = contract ?? null;
 
   // Capture session output: forward to our stdout/stderr, extract the contract.
   let sessionOut = '';
   let sessionErr = '';
-  let poolContract = contract ?? null;
+
+  // Vite boots AFTER the contract is known so it can be handed the live
+  // contract + localnet endpoints via env (Phase 2: the connect flow —
+  // "Launch dashboard" — then talks to this localnet pool through Nightly).
+  let ui = null;
+  const startUi = () => {
+    if (ui || !withUi) return;
+    log(`starting UI dev server (npm run dev, ui/) — contract ${poolContract.slice(0, 12)}… on undeployed`);
+    ui = spawn('npm', ['run', 'dev'], {
+      cwd: join(REPO, 'ui'),
+      detached: true,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        VITE_MN_NETWORK: 'undeployed',
+        VITE_MN_CONTRACT_ADDRESS: poolContract,
+        VITE_MN_INDEXER_URI: 'http://127.0.0.1:8088/api/v4/graphql',
+        VITE_MN_INDEXER_WS_URI: 'ws://127.0.0.1:8088/api/v4/graphql/ws',
+        VITE_MN_PROVER_URI: 'http://127.0.0.1:6300',
+      },
+    });
+  };
+  if (poolContract) startUi();
+
   let watcher = null;
   let lastCliPrice = null;
+  let cliTradesArmed = false;
+  const tradeTimers = [];
+
+  // The agents package logs to stderr (localnet.ts log()) while the demo
+  // prints progress there too — match on a merged buffer fed by BOTH streams,
+  // or the watcher never arms (it didn't, for two E2E runs).
+  const armWatcher = () => {
+    if (watcher) return;
+    if (!poolContract) {
+      const m = sessionOut.match(/session contract: ([0-9a-fA-F]{64})/);
+      if (!m) return;
+      poolContract = m[1].toLowerCase();
+      startUi();
+    }
+    log(`CLI watcher targeting pool ${poolContract.slice(0, 12)}…`);
+    // Serialized, 15 s cadence: each cli.ts spawn loads the Midnight WASM
+    // stack (~400 MB) — overlapping one with an in-flight prove is how run 4
+    // tipped the host into an OOM wave (serve + session + vite all killed).
+    let poolStateBusy = false;
+    watcher = setInterval(() => {
+      if (poolStateBusy || cliBusy) return;
+      poolStateBusy = true;
+      void cliPoolState(poolContract)
+        .then((r) => {
+          if (r.ok) {
+            lastCliPrice = r.price;
+            log(`cli pool-state · price B/A = ${r.price === null ? 'n/a (unseeded)' : r.price.toFixed(6)} · reserveA=${r.reserveA} reserveB=${r.reserveB}`);
+          } else {
+            log(`cli pool-state failed: ${r.error}`);
+          }
+        })
+        .finally(() => {
+          poolStateBusy = false;
+        });
+    }, 15_000);
+  };
+  // Arm the external-flow swaps only once SOME agent has finished allocating
+  // capital. Arming on the earlier "] session:" banner made run 4 fire a CLI
+  // execute-prove on top of the mint/seed proves (host OOM wave). After
+  // "allocated" the tick loop is read-only (flat pool → inside band), so the
+  // CLI prove is the only heavy thing in flight.
+  const armCliTrades = () => {
+    if (!poolContract || cliTradesArmed || CLI_TRADES_MS.length === 0) return;
+    if (!/\] allocated \d/.test(sessionOut)) return;
+    cliTradesArmed = true;
+    log(`agents allocated — scheduling ${CLI_TRADES_MS.length} CLI swap(s) as external flow`);
+    CLI_TRADES_MS.forEach((delay, i) => {
+      tradeTimers.push(
+        setTimeout(() => {
+          cliTradeQueue = cliTradeQueue.then(() => cliTrade(poolContract, i));
+        }, delay),
+      );
+    });
+  };
+
   session.stdout.on('data', (chunk) => {
     const text = chunk.toString();
     sessionOut += text;
     process.stdout.write(text);
-    if (!poolContract) {
-      const m = sessionOut.match(/session contract: ([0-9a-fA-F]{64})/);
-      if (m) {
-        poolContract = m[1].toLowerCase();
-        log(`CLI watcher targeting pool ${poolContract.slice(0, 12)}…`);
-        watcher = setInterval(() => {
-          void cliPoolState(poolContract).then((r) => {
-            if (r.ok) {
-              lastCliPrice = r.price;
-              log(`cli pool-state · price B/A = ${r.price === null ? 'n/a (unseeded)' : r.price.toFixed(6)} · reserveA=${r.reserveA} reserveB=${r.reserveB}`);
-            } else {
-              log(`cli pool-state failed: ${r.error}`);
-            }
-          });
-        }, 10_000);
-      }
-    }
+    armWatcher();
+    armCliTrades();
   });
   session.stderr.on('data', (chunk) => {
-    sessionErr += chunk.toString();
-    process.stderr.write(chunk);
+    const text = chunk.toString();
+    sessionOut += text;
+    sessionErr += text;
+    process.stderr.write(text);
+    armWatcher();
+    armCliTrades();
   });
 
   const sessionCode = await new Promise((resolve) => session.on('close', resolve));
   if (watcher) clearInterval(watcher);
-  if (ui) ui.kill('SIGTERM');
+  tradeTimers.forEach(clearTimeout);
+  if (ui) {
+    const killUi = (sig) => {
+      try {
+        process.kill(-ui.pid, sig);
+      } catch {
+        try {
+          ui.kill(sig);
+        } catch {}
+      }
+    };
+    killUi('SIGTERM');
+    await sleep(2_000);
+    killUi('SIGKILL');
+  }
   if (sessionCode !== 0) {
     log(`session failed (exit ${sessionCode})${sessionErr ? `: ${sessionErr.slice(0, 300)}` : ''}`);
     process.exit(sessionCode ?? 1);
   }
 
+  await cliTradeQueue.catch(() => {});
   // Give the sampler/journal a beat to flush final lines, then summarize.
   await sleep(2_000);
 
@@ -266,7 +465,13 @@ async function main() {
   }
 
   // CLI ↔ UI sync check: last CLI price vs the last sample the UI would read.
+  // Refresh the CLI side first — the watcher's copy can predate a swap that
+  // landed after its last 10s poll, which would read as drift but isn't.
   const poolPath = join(historyDir, 'pool.jsonl');
+  if (poolContract) {
+    const final = await cliPoolState(poolContract);
+    if (final.ok) lastCliPrice = final.price;
+  }
   if (lastCliPrice !== null && existsSync(poolPath)) {
     const { readFileSync } = await import('node:fs');
     const lastSample = lastJsonLine(readFileSync(poolPath, 'utf8'), /"reserveA"/);
@@ -278,6 +483,8 @@ async function main() {
     }
   }
   log(`done — history in ${historyDir}${withUi ? ' (UI killed; restart with pnpm demo:agents:ui to rewatch)' : ''}`);
+  process.stdout.write('', () => process.exit(0));
+  setTimeout(() => process.exit(0), 500).unref();
 }
 
 main().catch((err) => {

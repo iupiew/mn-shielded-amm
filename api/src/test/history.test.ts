@@ -132,6 +132,23 @@ describe('PriceSampler', () => {
     expect(parsePoolSamples(await readFile(join(dir, 'pool.jsonl'), 'utf8')).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('keeps the ring alive across identical heartbeats while the file stays deduped', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'hist-'));
+    temps.push(dir);
+    const sampler = new PriceSampler(
+      { state$: () => new Subject<PoolState>().asObservable(), poolState: () => Promise.resolve(poolState(1_000_000n, 1_000_000n)) },
+      { dir, pollMs: 15 },
+    );
+    sampler.start();
+    await new Promise((r) => setTimeout(r, 100));
+    sampler.stop();
+    // The old dedupe returned before ring.push, so a static pool produced a
+    // single feed entry and strategy averages never left "warming up".
+    expect(sampler.list().length).toBeGreaterThanOrEqual(2);
+    await sampler.flush();
+    expect(parsePoolSamples(await readFile(join(dir, 'pool.jsonl'), 'utf8'))).toHaveLength(1);
+  });
+
   it('firstValueFrom-style contract: history source shape matches AmmApi methods', () => {
     // structural guard: a minimal object with our two methods type-checks
     const source = { state$: () => of(poolState(1n, 1n)), poolState: () => Promise.resolve(poolState(1n, 1n)) };

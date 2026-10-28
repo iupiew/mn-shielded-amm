@@ -58,7 +58,8 @@ export interface PriceSamplerOptions {
  *
  * Two feeds: `state$()` (indexer push, low latency) and a heartbeat
  * `poolState()` re-read (keeps the timeline alive while the pool is idle).
- * Consecutive identical states are deduped so the file stays small.
+ * The ring records both feeds unconditionally; consecutive identical states
+ * are deduped on disk so the file stays small.
  */
 export class PriceSampler {
   private readonly ring: PoolSample[] = [];
@@ -124,10 +125,14 @@ export class PriceSampler {
   private record(state: PoolState): void {
     const sample = stateToSample(state);
     const last = this.ring[this.ring.length - 1];
-    if (last && last.reserveA === sample.reserveA && last.reserveB === sample.reserveB) return;
+    const distinct = !last || last.reserveA !== sample.reserveA || last.reserveB !== sample.reserveB;
+    // The ring advances on EVERY observation — deduping it starved the price
+    // feed the strategies average over (a static pool produced a single entry
+    // and the agents held "warming up" forever). The file stays deduped so a
+    // quiet pool doesn't bloat pool.jsonl.
     this.ring.push(sample);
     if (this.ring.length > this.ringSize) this.ring.shift();
-    this.enqueueAppend(JSON.stringify(sample));
+    if (distinct) this.enqueueAppend(JSON.stringify(sample));
   }
 
   private enqueueAppend(line: string): void {

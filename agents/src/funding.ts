@@ -57,7 +57,15 @@ function run(cmd: string, args: readonly string[], timeoutMs = 120_000): Promise
 
 /** Create the wallet if missing; fund + register dust (idempotent). */
 export async function ensureAgentWallet(spec: AgentWalletSpec, log: (msg: string) => void): Promise<void> {
-  const list = await run('mn', ['wallet', 'list', '--json']);
+  let list = await run('mn', ['wallet', 'list', '--json']);
+  if (!list.ok) {
+    // Right after a pool seed the host is memory-crunched (session WASM +
+    // proving + vite) and the short-lived mn child can stall out and get
+    // SIGKILLed by its own timeout with empty stderr — the runbook's
+    // "transient failures, re-run once" rule.
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    list = await run('mn', ['wallet', 'list', '--json']);
+  }
   if (!list.ok) throw new Error(`mn wallet list failed: ${list.stderr.slice(0, 200)}`);
   const wallets = (JSON.parse(list.stdout) as { wallets?: { name: string }[] }).wallets ?? [];
   if (!wallets.some((w) => w.name === spec.walletName)) {
