@@ -79,10 +79,6 @@ mn-amm/
 └── docs/                       # privacy model, liquidity design, licenses, patches
 ```
 
-**Template legacy:** the starter leaderboard contract and its exports have
-been removed, and all workspaces now use `mn-amm-*` package names (renamed
-2026-10-15; the template history remains in git).
-
 ---
 
 ## Prerequisites
@@ -535,7 +531,7 @@ deliberate future decision, not built.
 pnpm run build                          # contract (tsc) + api (tsc + copy managed/)
 pnpm --filter mn-amm-contract compile:pool   # recompile pool.compact — ONLY after editing it
 pnpm --filter mn-amm-api run typecheck  # also: mn-amm-ui, mn-amm-cli, mn-amm-tui, mn-amm-mcp, mn-amm-agents
-pnpm --filter mn-amm-api run test       # 61 tests (math, quotes, errors, local registry)
+pnpm --filter mn-amm-api run test       # 82 tests (math, quotes, errors, local registry)
 pnpm --filter mn-amm-contract run test  # 15 pool circuit tests (local proving)
 pnpm --filter mn-amm-ui run dev        # dashboard on :3000
 ```
@@ -616,9 +612,8 @@ below ~2.5 GB free); CI first-run passed (2026-10-15). Remaining: preprod
 redeploy of the gated pool. Engineering notes live in
 [`docs/learnings.md`](./docs/learnings.md).
 
-**Housekeeping:** leaderboard template leftovers removed and package names
-renamed to `mn-amm-*`; see `docs/patches.md` for the wallet-sdk-shielded
-note.
+**Housekeeping:** template leftovers removed and package names renamed to
+`mn-amm-*`; see `docs/patches.md` for the wallet-sdk-shielded note.
 
 ---
 

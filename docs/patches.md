@@ -22,7 +22,7 @@ replaces smoldot with a zero-byte stub package so installs and bundles never
 carry the WASM light-client.
 
 **Provenance of the stub target** (corrected 2026-10-15): the override block
-as inherited from Midnight's official leaderboard tutorial pointed at
+as inherited from the Midnight starter example pointed at
 `npm:@aspect-build/empty@0.0.0` — that package **no longer exists on npm**
 (packument 404; the forge-inspector project migrated the same override to a
 different stub in a security-review PR). The tutorial's lock predates its own

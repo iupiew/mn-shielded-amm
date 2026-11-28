@@ -1,7 +1,6 @@
 /**
  * In-memory private state provider for browser use.
- * Ported from the Midnight template (bboard) — required by midnight-js
- * contracts when no persistent store is available.
+ * Required by midnight-js contracts when no persistent store is available.
  * @module
  */
 
