@@ -7,8 +7,17 @@ circuits. Trader identities, balances, and coin contents stay private — but po
 reserves, swap amounts, and token colors are **public** ledger state. See
 [docs/privacy.md](docs/privacy.md) for the verified visibility model.
 
-Ships as four npm workspaces: a **Compact contract**, a shared **TypeScript API**,
-a thin **CLI**, and a **React dashboard**.
+Ships as seven npm workspaces:
+
+| Workspace | Package | Purpose |
+|---|---|---|
+| `contract/` | `mn-amm-contract` | Compact contract (pool.compact + compiled artifacts) |
+| `api/` | `mn-amm-api` | Shared business logic (AmmApi, math, types, providers) |
+| `cli/` | `mn-amm-cli` | Thin CLI wrapper (`mn-amm`) |
+| `ui/` | `mn-amm-ui` | React dashboard (preprod DApp-connector) |
+| `mcp-server/` | `mn-amm-mcp` | MCP stdio server (agent-safe tools) |
+| `agents/` | `mn-amm-agents` | Strategy runner (market-maker, mean-reversion, random) |
+| `data-worker/` | — | Cloudflare Workers KV sync for history feed |
 
 | Feature | Status |
 |---|---|
@@ -393,23 +402,28 @@ same env family as the CLI (`AMM_NETWORK_ID`, `AMM_CONTRACT` or registry pools,
 `AMM_SERVE_URL`, `AMM_WALLET`, `AMM_POLICY_*`) and is intended to run under the
 agent identity:
 
-| Tool | Kind | Notes |
-|---|---|---|
-| `amm_pool_state` | read | reserves, colors, LP supply, seeded + paused |
-| `amm_quote` | read | price a swap at current reserves |
-| `amm_balance` | read | wallet coins split by pool color |
-| `amm_policy_status` | read | effective policy: halt, caps, allowlist, window sums |
-| `amm_swap` | write | **dry-run by default**; `execute:true` submits on-chain |
-| `amm_add_liquidity` | write | dry-run preview (LP quote + coin check) |
-| `amm_remove_liquidity` | write | dry-run preview (payout quote + LP check) |
-| `amm_faucet` | write | mint preview; `execute:true` submits |
+| Tool | Kind | Can Spend Funds? | Notes |
+|---|---|---|---|
+| `amm_pool_state` | read | ❌ | reserves, colors, LP supply, seeded + paused |
+| `amm_quote` | read | ❌ | price a swap at current reserves |
+| `amm_balance` | read | ❌ | wallet coins split by pool color |
+| `amm_policy_status` | read | ❌ | effective policy: halt, caps, allowlist, window sums |
+| `amm_swap` | write | ✅ (when `execute:true`) | dry-run by default; subject to policy guard |
+| `amm_add_liquidity` | write | ✅ (when `execute:true`) | dry-run preview (LP quote + coin check); policy-gated |
+| `amm_remove_liquidity` | write | ✅ (when `execute:true`) | dry-run preview (payout quote + LP check); policy-gated |
+| `amm_faucet` | write | ✅ (when `execute:true`) | mint preview; policy-gated |
 
-Owner operations (deploy, seed, pause, unpause) are **not exposed** — the agent
-wallet never receives them (the contract's owner witness is the guard rail).
-Every write passes the server-side policy guard (`policy.json`): a violation
-returns `{"error": {"code": "POLICY_DENIED", …}}` before any transaction is
-built. Each tool call appends one JSONL audit line (`AMM_MCP_AUDIT_FILE`,
-default `<cwd>/mcp-audit.jsonl`).
+**Owner operations NOT exposed:** deploy, seed, pause, unpause (the contract's
+owner witness is the guard rail; the agent wallet never receives them).
+
+**Policy guard (`policy.json` or `AMM_POLICY_FILE`):**
+- Per-transaction caps: `swapIn`, `faucetA`, `faucetB`, `addA`, `addB`, `removeLp`
+- Rolling window limits: `windowSeconds` (default 3600), `maxWindowActions` (default 50), `maxWindowAmount` per action
+- Token color allowlist: `allowedColors` (optional)
+- Emergency halt: `halted: true` or `AMM_POLICY_HALT=1` env override
+- State persisted to `policy-state.json` (gitignored)
+- Every write tool passes the guard; violation returns `{code: "POLICY_DENIED"}` before any transaction is built
+- Every tool call appends one JSONL audit line (`AMM_MCP_AUDIT_FILE`, default `<cwd>/mcp-audit.jsonl`)
 
 ```bash
 # stdio server, agent role (both env vars optional):
@@ -438,6 +452,12 @@ Verified: stdio handshake + `tools/list` (8 tools) against the real server,
 and the dry-run/policy/error paths in `mcp-server/test` (16 tests, in CI). A
 live localnet E2E through an MCP client runs with the deferred slice-2/3
 localnet validation.
+
+> **⚠️ Verification scope:** All features above (CLI, UI, MCP, agents, contract
+> circuits, policy guard) are **verified on local devnet only**. Preprod is
+> **blocked** pending the Midnight.js 5 migration (ledger-9 artifacts, ZKIR v3
+> proof server 9.0.0, indexer 4.4+, contract recompiled with compactc 0.36.0).
+> See the [Preprod](#preprod) section for the migration plan.
 
 ---
 
@@ -533,6 +553,10 @@ pnpm --filter mn-amm-contract compile:pool   # recompile pool.compact — ONLY a
 pnpm --filter mn-amm-api run typecheck  # also: mn-amm-ui, mn-amm-cli, mn-amm-tui, mn-amm-mcp, mn-amm-agents
 pnpm --filter mn-amm-api run test       # 82 tests (math, quotes, errors, local registry)
 pnpm --filter mn-amm-contract run test  # 15 pool circuit tests (local proving)
+pnpm --filter mn-amm-agents run test    # 23 agent/strategy tests
+pnpm --filter mn-amm-cli run test       # 6 CLI schema parity tests
+pnpm --filter mn-amm-mcp run test       # 16 MCP server tests (dry-run/policy/error)
+# Total: 142 tests across 5 workspaces with tests
 pnpm --filter mn-amm-ui run dev        # dashboard on :3000
 ```
 
@@ -591,29 +615,23 @@ pnpm --filter mn-amm-ui run dev        # dashboard on :3000
 
 ## Roadmap
 
-**Phase 2 — agent support** (in progress): CLI schema doc (`docs/cli-schema.md`,
-parity-tested) → policy guard (spend limits, token allowlist, persisted
-counters) → owner/agent identity split → MCP server (`mn-amm-mcp`, dry-run
-first, policy-gated, JSONL-audited) — all done → strategy interface + runner
-(DCA, rebalance; simulation mode, idempotent execution, kill switch) →
-strategy dashboard in the UI → live demo (two agents, one policy-blocked
-trade, halt). Deferred: localnet E2E for the policy/agent/MCP stack (needs
-more free RAM for proving).
+**Phase 2 — agent support** (core ✅ done):
+- ✅ CLI schema doc (`docs/cli-schema.md`, parity-tested in CI)
+- ✅ Policy guard: spend caps, token allowlist, rolling-window counters, emergency halt (`policy.json` + `AMM_POLICY_HALT`)
+- ✅ Owner/agent identity split (`AMM_SERVE_URL`, `AMM_WALLET`)
+- ✅ MCP server (`mn-amm-mcp`): 8 tools, dry-run by default, policy-gated, JSONL-audited
+- 🔜 Strategy runner (DCA, rebalance; simulation mode, idempotent execution, kill switch)
+- 🔜 Strategy dashboard in the UI
+- 🔜 Live demo (two agents, one policy-blocked trade, halt)
+- **Deferred:** localnet E2E for the full policy/agent/MCP stack (needs ≥4 GB free RAM for proving)
 
-**Contract:** LP share circuits live; view circuits replaced by ledger
-reads; multi-pool via contract-per-pool registry; deploy-time faucet gate;
-remaining work is hardening against the `UNVERIFIED` markers, plus a
-preprod redeploy of the stale pool above.
+**Contract:** ✅ LP share circuits (`addLiquidity`/`removeLiquidity`); ✅ view circuits replaced by ledger reads; ✅ multi-pool via contract-per-pool registry; ✅ deploy-time faucet gate (`_faucetOpen`); remaining: harden `UNVERIFIED` markers.
 
-**Release checklist:** liquidity E2E — done (2026-10-15): `addLiquidity`
-and `removeLiquidity` both settled on-chain from this host via the FIFO
-prove queue at ≥4 GB free RAM (the ~76 MB single-prove peak OOMs the box
-below ~2.5 GB free); CI first-run passed (2026-10-15). Remaining: preprod
-redeploy of the gated pool. Engineering notes live in
-[`docs/learnings.md`](./docs/learnings.md).
+**Preprod migration (blocked):** requires Midnight.js 5 (ledger-9 artifacts, ZKIR v3, proof server 9.0.0, indexer 4.4+, contract recompiled with compactc 0.36.0). Tracked in `.spike/` and `scripts/preprod-deploy.mjs`.
 
-**Housekeeping:** template leftovers removed and package names renamed to
-`mn-amm-*`; see `docs/patches.md` for the wallet-sdk-shielded note.
+**Release checklist:** liquidity E2E — done (2026-10-15): `addLiquidity` and `removeLiquidity` settled on-chain via FIFO prove queue at ≥4 GB free RAM; CI first-run passed. Remaining: preprod redeploy after Midnight.js 5 migration. Engineering notes in [`docs/learnings.md`](./docs/learnings.md).
+
+**Housekeeping:** template leftovers removed and package names renamed to `mn-amm-*`; see `docs/patches.md` for the wallet-sdk-shielded note.
 
 ---
 
