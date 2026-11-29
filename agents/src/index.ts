@@ -14,9 +14,10 @@
  * @module
  */
 
+import { normalizeNetwork } from 'mn-amm-api/dist/api/src/amm/network.js';
 import { log } from './localnet.js';
 import { stopAgentServes } from './funding.js';
-import { pickCounters, runSession, SessionHost, writeResults, type ResultRow } from './session.js';
+import { pickCounters, runSession, SessionHost, writeResults, writeRunMeta, type ResultRow, type RunMeta } from './session.js';
 import { parseSessionArgs } from './session-args.js';
 import { STRATEGY_REGISTRY, type StrategyMeta } from './strategies.js';
 
@@ -27,11 +28,22 @@ const TICKS = Number(process.env.AGENT_TICKS ?? 15);
 async function demo(): Promise<void> {
   const host = await SessionHost.create({ historyDir: HISTORY_DIR }, log);
 
+  const ids = ['mm', 'mr', 'rnd'];
+  const metas: StrategyMeta[] = ['market-maker', 'mean-reversion', 'random'].map(
+    (id) => STRATEGY_REGISTRY.find((m) => m.id === id)!,
+  );
+  const runMeta: RunMeta = {
+    startedTs: new Date().toISOString(),
+    status: 'running',
+    network: host.network,
+    contract: host.contract,
+    ticks: TICKS,
+    tickMs: TICK_MS,
+    agents: ids.map((id, i) => ({ id, name: id, strategy: metas[i]!.id })),
+  };
+  await writeRunMeta(host.historyDir, runMeta);
+  let completed = false;
   try {
-    const ids = ['mm', 'mr', 'rnd'];
-    const metas: StrategyMeta[] = ['market-maker', 'mean-reversion', 'random'].map(
-      (id) => STRATEGY_REGISTRY.find((m) => m.id === id)!,
-    );
     const wallets = [];
     for (const id of ids) wallets.push(await host.prepareAgent(id, log));
 
@@ -83,13 +95,15 @@ async function demo(): Promise<void> {
       vsBaseline: baseline && baseline.endWorthA > 0 ? ((r.endWorthA - baseline.endWorthA) / baseline.endWorthA) * 100 : null,
     }));
     for (const runner of runners) await host.live.markStopped(runner.status().id);
-    await writeResults(HISTORY_DIR, {
+    await writeResults(host.historyDir, {
       ts: new Date().toISOString(),
+      network: host.network,
       contract: host.contract,
       ticks: TICKS,
       tickMs: TICK_MS,
       agents: rows,
     });
+    completed = true;
 
     log('── results ─────────────────────────────────────────────');
     log('agent  strategy        start(A)    end(A)     PnL%     vs random');
@@ -101,6 +115,11 @@ async function demo(): Promise<void> {
     log(`actions: ${rows.map((r) => `${r.id}=${r.swaps}sw/${r.faucets}fa/${r.errors}err`).join(' ')}`);
     log(`history: ${HISTORY_DIR}/ (pool · trades · agents/*.jsonl · agents/results.json)`);
   } finally {
+    await writeRunMeta(host.historyDir, {
+      ...runMeta,
+      status: completed ? 'done' : 'failed',
+      endedTs: new Date().toISOString(),
+    }).catch((error) => log(`run-meta update failed: ${String(error).slice(0, 120)}`));
     await host.close();
   }
 }
@@ -112,6 +131,8 @@ async function session(argv: readonly string[]): Promise<void> {
   const result = await runSession({
     strategyId,
     agentId: flags.id,
+    agentName: flags.name,
+    network: flags.network !== undefined ? normalizeNetwork(flags.network) : undefined,
     capitalA: flags.capitalA,
     capitalB: flags.capitalB,
     ticks: flags.ticks,
@@ -121,6 +142,14 @@ async function session(argv: readonly string[]): Promise<void> {
     log,
   });
   const r = result.report;
+  await writeResults(result.historyDir, {
+    ts: new Date().toISOString(),
+    network: result.network,
+    contract: result.contract,
+    ticks: r.ticks,
+    tickMs: flags.tickMs ?? 20_000,
+    agents: [{ ...r, pnlPct: result.pnlPct, vsBaseline: null }],
+  });
   log('── session result ───────────────────────────────────────');
   log(`agent ${r.id} · ${r.strategy} · contract ${result.contract.slice(0, 12)}…`);
   log(`ticks ${r.ticks} · swaps ${r.swaps} · faucets ${r.faucets} · errors ${r.errors}`);

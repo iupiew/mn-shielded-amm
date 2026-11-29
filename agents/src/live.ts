@@ -4,18 +4,20 @@
  * counters while the agent ticks, so the UI can discover agent ids and show
  * progress *before* the end-of-run `results.json` exists.
  *
- * Single-writer semantics: one agent process owns its entries. Read-modify-
- * write preserves other processes' entries, but concurrent writers racing on
- * the same file can still clobber each other — fine for the demo (one
- * session, or one orchestrator owning all three).
+ * Cross-process safety: every read-modify-write runs under a mkdir lock
+ * (file-lock.ts), so multiple named agent processes can share one registry
+ * without clobbering each other's entries.
  * @module
  */
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { withFileLock } from './file-lock.js';
 
 export interface LiveSessionEntry {
   readonly id: string;
+  /** Display name (charts/markers); defaults to the id when absent. */
+  readonly name?: string;
   readonly strategy: string;
   readonly label: string;
   readonly contract: string;
@@ -39,9 +41,11 @@ const EMPTY: LiveSessionsFile = { updatedTs: 0, sessions: [] };
 
 export class LiveSessions {
   private readonly filePath: string;
+  private readonly lockPath: string;
 
   constructor(historyDir: string) {
     this.filePath = join(historyDir, 'agents', 'live.json');
+    this.lockPath = join(historyDir, 'agents', '.live.lock');
   }
 
   private async read(): Promise<LiveSessionsFile> {
@@ -58,12 +62,20 @@ export class LiveSessions {
     await writeFile(this.filePath, `${JSON.stringify({ ...file, updatedTs: Date.now() }, null, 2)}\n`, 'utf8');
   }
 
+  /** Run a read-modify-write under the cross-process lock. */
+  private async mutate(fn: (file: LiveSessionsFile) => LiveSessionsFile): Promise<void> {
+    await withFileLock(this.lockPath, async () => {
+      const file = await this.read();
+      await this.write(fn(file));
+    });
+  }
+
   /** Add or replace the entry for this session id. */
   async upsert(entry: LiveSessionEntry): Promise<void> {
-    const file = await this.read();
-    const sessions = file.sessions.filter((s) => s.id !== entry.id);
-    sessions.push(entry);
-    await this.write({ updatedTs: Date.now(), sessions });
+    await this.mutate((file) => ({
+      updatedTs: Date.now(),
+      sessions: [...file.sessions.filter((s) => s.id !== entry.id), entry],
+    }));
   }
 
   /** Merge heartbeat counters into the session's entry (no-op if absent). */
@@ -71,17 +83,19 @@ export class LiveSessions {
     id: string,
     patch: Pick<LiveSessionEntry, 'ticks' | 'swaps' | 'faucets' | 'errors' | 'lastDecision'>,
   ): Promise<void> {
-    const file = await this.read();
-    const sessions = file.sessions.map((s) => (s.id === id ? { ...s, ...patch, heartbeatTs: Date.now() } : s));
-    await this.write({ updatedTs: Date.now(), sessions });
+    await this.mutate((file) => ({
+      updatedTs: Date.now(),
+      sessions: file.sessions.map((s) => (s.id === id ? { ...s, ...patch, heartbeatTs: Date.now() } : s)),
+    }));
   }
 
   /** Mark the session stopped (keeps it visible until the file is rotated). */
   async markStopped(id: string): Promise<void> {
-    const file = await this.read();
-    const sessions = file.sessions.map((s) =>
-      s.id === id ? { ...s, status: 'stopped' as const, stoppedTs: new Date().toISOString() } : s,
-    );
-    await this.write({ updatedTs: Date.now(), sessions });
+    await this.mutate((file) => ({
+      updatedTs: Date.now(),
+      sessions: file.sessions.map((s) =>
+        s.id === id ? { ...s, status: 'stopped' as const, stoppedTs: new Date().toISOString() } : s,
+      ),
+    }));
   }
 }

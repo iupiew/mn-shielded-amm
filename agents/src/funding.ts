@@ -102,6 +102,54 @@ export async function ensureAgentWallet(spec: AgentWalletSpec, log: (msg: string
 
 const serveChildren = new Map<string, ReturnType<typeof spawn>>();
 
+/**
+ * Preprod agent identity: the ONE shared wallet (no NIGHT faucet on preprod —
+ * funding is manual per wallet, and a fresh wallet needs a 1h+ shielded sync).
+ * All named agents trade through this wallet; names live in our journal.
+ */
+export interface PreprodWalletSpec {
+  readonly walletName: string;
+  readonly serveUrl: string;
+  readonly servePort: number;
+}
+
+export function preprodWalletSpec(): PreprodWalletSpec {
+  const serveUrl = process.env.AMM_SERVE_URL ?? 'ws://127.0.0.1:9933';
+  const walletName = process.env.AMM_WALLET ?? 'mn-amm-agent';
+  const servePort = Number(new URL(serveUrl).port || 80);
+  return { walletName, serveUrl, servePort };
+}
+
+/** Verify the shared preprod wallet: exists, has NIGHT, dust registered. */
+export async function ensurePreprodWallet(log: (msg: string) => void): Promise<PreprodWalletSpec> {
+  const spec = preprodWalletSpec();
+  const list = await run('mn', ['wallet', 'list', '--json']);
+  if (!list.ok) throw new Error(`mn wallet list failed: ${list.stderr.slice(0, 200)}`);
+  const wallets = (JSON.parse(list.stdout) as { wallets?: { name: string }[] }).wallets ?? [];
+  if (!wallets.some((w) => w.name === spec.walletName)) {
+    throw new Error(`wallet ${spec.walletName} missing — preprod wallets are funded manually (docs/runbook.md)`);
+  }
+  const bal = await run('mn', ['balance', '--json', '--network', 'preprod', '--wallet', spec.walletName], 120_000);
+  let night = Number.NaN;
+  try {
+    night = Number((JSON.parse(bal.stdout) as { unshielded?: { NIGHT?: string } }).unshielded?.NIGHT ?? 'NaN');
+  } catch {
+    // unparseable → treat as broke
+  }
+  if (!Number.isFinite(night) || night < 10) {
+    throw new Error(`wallet ${spec.walletName} has ${Number.isFinite(night) ? night.toFixed(2) : 'unknown'} NIGHT — fund it manually before the demo (docs/runbook.md § funding)`);
+  }
+  log(`[preprod] wallet ${spec.walletName} has ${night.toFixed(2)} NIGHT`);
+  const dust = await run('mn', ['dust', 'status', '--json', '--network', 'preprod', '--wallet', spec.walletName]);
+  const dustOk = dust.ok && /"dustAvailable"\s*:\s*true|"available"\s*:\s*true|"yes"/i.test(dust.stdout);
+  if (!dustOk) {
+    log(`[preprod] dust not available — registering (1-3 min)`);
+    const reg = await run('mn', ['dust', 'register', '--network', 'preprod', '--wallet', spec.walletName], 300_000);
+    if (!reg.ok) log(`[preprod] dust register: ${reg.stderr.slice(0, 160)} (continuing)`);
+  }
+  return spec;
+}
+
 /** Start `mn serve --approve-all` for the wallet; wait until the port answers. */
 export async function startAgentServe(spec: AgentWalletSpec, logDir: string, log: (msg: string) => void): Promise<AgentWallet> {
   await mkdir(logDir, { recursive: true });

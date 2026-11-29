@@ -13,6 +13,7 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AmmApi } from 'mn-amm-api/dist/api/src/amm/api.js';
 import { createNodeAmm, syncWalletCacheAsync, type NodeAmm } from 'mn-amm-api/dist/api/src/amm/node.js';
+import { sdkNetworkId, type AgentNetwork } from 'mn-amm-api/dist/api/src/amm/network.js';
 import type { PoolBalance, PoolState } from 'mn-amm-api/dist/api/src/amm/types.js';
 import { TradeJournal, samplePrice, stateToSample } from 'mn-amm-api/dist/api/src/amm/history.js';
 import {
@@ -23,6 +24,7 @@ import {
   mulberry32,
   netWorthA,
 } from './strategies.js';
+import { withFileLock } from './file-lock.js';
 import type { AgentWallet } from './funding.js';
 
 /**
@@ -32,9 +34,16 @@ import type { AgentWallet } from './funding.js';
  * payloads plus the ~2 GB single-prove peak trip the kernel OOM killer,
  * which SIGKILLs the proof server mid-prove and fails every in-flight swap.
  * One prove at a time client-side keeps the peak at a single proof.
+ *
+ * When constructed with a `lockPath`, the gate ALSO takes a cross-process
+ * mkdir lock — separate agent terminals on preprod then serialize against
+ * each other, not just runners inside one process.
  */
 export class ProveGate {
   private tail: Promise<void> = Promise.resolve();
+
+  constructor(private readonly lockPath?: string, private readonly lockOpts?: { timeoutMs?: number; staleMs?: number }) {}
+
   async run<T>(fn: () => Promise<T>): Promise<T> {
     const prev = this.tail;
     let release!: () => void;
@@ -43,6 +52,10 @@ export class ProveGate {
     });
     await prev;
     try {
+      if (this.lockPath) {
+        // Waits can span minutes (a prove in flight + queueing behind it).
+        return await withFileLock(this.lockPath, fn, { timeoutMs: 1_800_000, staleMs: 1_800_000, ...this.lockOpts });
+      }
       return await fn();
     } finally {
       release();
@@ -53,6 +66,8 @@ export class ProveGate {
 export interface AgentRunnerOptions {
   readonly wallet: AgentWallet;
   readonly contract: string;
+  /** localnet | preprod — picks the transport (createNodeAmm vs createPreprodAmm). */
+  readonly network?: AgentNetwork;
   readonly strategy: Strategy;
   readonly journal: TradeJournal;
   readonly historyDir: string;
@@ -62,6 +77,8 @@ export interface AgentRunnerOptions {
   readonly proveGate: ProveGate;
   readonly tickMs: number;
   readonly seed: number;
+  /** Display name journaled/markered instead of the id (defaults to id). */
+  readonly name?: string;
   readonly log: (msg: string) => void;
   /**
    * Allow the runner to faucet itself when both sides are dust (the
@@ -106,9 +123,12 @@ export interface NetWorthSample {
 
 export class AgentRunner {
   private readonly id: string;
+  private readonly name: string;
+  private readonly network: AgentNetwork;
   private readonly rng: () => number;
   private running = false;
   private node?: NodeAmm;
+  private preprodAmm?: { api: AmmApi; close(): void };
   private loop?: Promise<void>;
   private readonly counters = { ticks: 0, actions: 0, swaps: 0, faucets: 0, errors: 0 };
   private startWorth = 0;
@@ -116,15 +136,29 @@ export class AgentRunner {
 
   constructor(private readonly opts: AgentRunnerOptions) {
     this.id = opts.wallet.id;
+    this.name = opts.name ?? opts.wallet.id;
+    this.network = opts.network ?? 'localnet';
     this.rng = mulberry32(opts.seed);
   }
 
   /** Connect to the agent's serve; throws on connection failure. */
   async connect(): Promise<void> {
+    if (this.network === 'preprod') {
+      const { createPreprodAmm } = await import('mn-amm-api/dist/api/src/amm/preprod.js');
+      const preprod = await createPreprodAmm({
+        contractAddress: this.opts.contract,
+        wallet: this.opts.wallet.walletName,
+        serveUrl: this.opts.wallet.serveUrl,
+        storeSuffix: `_${this.id}`,
+      });
+      this.preprodAmm = preprod;
+      this.opts.log(`[${this.name}] connected via preprod · ${this.opts.wallet.serveUrl} · ${this.opts.strategy.label}`);
+      return;
+    }
     this.node = await createNodeAmm({
       contractAddress: this.opts.contract,
       wallet: this.opts.wallet.walletName,
-      networkId: process.env.AMM_NETWORK_ID ?? 'undeployed',
+      networkId: sdkNetworkId('localnet'),
       serveUrl: this.opts.wallet.serveUrl,
       managedDir: process.env.AMM_MANAGED_DIR ?? 'contract/managed/pool',
       // Per-agent private-state store: LevelDB locks one handle per store,
@@ -136,7 +170,7 @@ export class AgentRunner {
       // The cache is instead refreshed async after each action below.
       syncWallet: false,
     });
-    this.opts.log(`[${this.id}] connected via ${this.opts.wallet.serveUrl} · ${this.opts.strategy.label}`);
+    this.opts.log(`[${this.name}] connected via ${this.opts.wallet.serveUrl} · ${this.opts.strategy.label}`);
   }
 
   /** Start the tick loop (non-blocking). */
@@ -150,6 +184,8 @@ export class AgentRunner {
     this.running = false;
     await this.loop?.catch(() => undefined);
     this.node?.close();
+    this.preprodAmm?.close();
+    this.preprodAmm = undefined;
   }
 
   /**
@@ -162,8 +198,8 @@ export class AgentRunner {
     const pool = await this.api().poolState();
     await this.opts.proveGate.run(() => this.api().faucet({ amountA: capitalA, amountB: capitalB }));
     this.counters.faucets += 1;
-    await this.opts.journal.record({ agent: this.id, kind: 'faucet', price: samplePrice(stateToSample(pool)) ?? 0 });
-    this.opts.log(`[${this.id}] allocated ${capitalA} A + ${capitalB} B`);
+    await this.opts.journal.record({ agent: this.name, kind: 'faucet', price: samplePrice(stateToSample(pool)) ?? 0 });
+    this.opts.log(`[${this.name}] allocated ${capitalA} A + ${capitalB} B`);
     await this.refreshCoins();
   }
 
@@ -201,7 +237,8 @@ export class AgentRunner {
   }
 
   private api(): AmmApi {
-    if (!this.node) throw new Error(`[${this.id}] not connected`);
+    if (this.preprodAmm) return this.preprodAmm.api;
+    if (!this.node) throw new Error(`[${this.name}] not connected`);
     return this.node.api;
   }
 
@@ -215,7 +252,7 @@ export class AgentRunner {
       this.startWorth = await this.currentWorth();
       await this.sampleWorth();
     } catch (error) {
-      this.opts.log(`[${this.id}] initial read failed: ${String(error).slice(0, 120)}`);
+      this.opts.log(`[${this.name}] initial read failed: ${String(error).slice(0, 120)}`);
     }
     while (this.running) {
       this.counters.ticks += 1;
@@ -223,7 +260,7 @@ export class AgentRunner {
         await this.tick();
       } catch (error) {
         this.counters.errors += 1;
-        this.opts.log(`[${this.id}] tick error: ${String(error).slice(0, 160)}`);
+        this.opts.log(`[${this.name}] tick error: ${String(error).slice(0, 160)}`);
       }
       await new Promise((r) => setTimeout(r, this.opts.tickMs));
     }
@@ -250,8 +287,8 @@ export class AgentRunner {
         this.counters.faucets += 1;
         this.counters.actions += 1;
         this.recordDecision('faucet', topUp.reason);
-        await this.opts.journal.record({ agent: this.id, kind: 'faucet', price: ctx.price ?? 0 });
-        this.opts.log(`[${this.id}] faucet ${topUp.amountA} A+B (${topUp.reason})`);
+        await this.opts.journal.record({ agent: this.name, kind: 'faucet', price: ctx.price ?? 0 });
+        this.opts.log(`[${this.name}] faucet ${topUp.amountA} A+B (${topUp.reason})`);
         await this.refreshCoins();
         return;
       }
@@ -273,7 +310,7 @@ export class AgentRunner {
     this.counters.actions += 1;
     const price = samplePrice(stateToSample(pool));
     await this.opts.journal.record({
-      agent: this.id,
+      agent: this.name,
       kind: 'swap',
       side: decision.side,
       amountIn: decision.amountIn.toString(),
@@ -281,7 +318,7 @@ export class AgentRunner {
       price: price ?? 0,
       txId: result.txId,
     });
-    this.opts.log(`[${this.id}] ${decision.side === 'AtoB' ? 'sell A' : 'buy A'} ${decision.amountIn} (${decision.reason})`);
+    this.opts.log(`[${this.name}] ${decision.side === 'AtoB' ? 'sell A' : 'buy A'} ${decision.amountIn} (${decision.reason})`);
     await this.refreshCoins();
     await this.sampleWorth();
   }
@@ -294,8 +331,12 @@ export class AgentRunner {
    * the next tick's balance() sees the new coins.
    */
   private async refreshCoins(): Promise<void> {
+    // Preprod's coin source already runs `midnight balance --shielded` on
+    // every read (readWalletCoins syncWallet: true) — an extra refresh here
+    // would just double the ~20s spawn.
+    if (this.network === 'preprod') return;
     await syncWalletCacheAsync(this.opts.wallet.walletName, {
-      networkId: process.env.AMM_NETWORK_ID ?? 'undeployed',
+      networkId: sdkNetworkId('localnet'),
     });
   }
 

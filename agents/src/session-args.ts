@@ -8,6 +8,9 @@
 export interface SessionArgs {
   readonly strategy?: string;
   readonly id?: string;
+  /** Display name for charts/dashboard (defaults to the id). */
+  readonly name?: string;
+  readonly network?: string;
   readonly capital?: bigint;
   readonly capitalA?: bigint;
   readonly capitalB?: bigint;
@@ -17,12 +20,24 @@ export interface SessionArgs {
   readonly topup: boolean;
 }
 
-const VALUE_FLAGS = new Set(['strategy', 'id', 'capital', 'capital-a', 'capital-b', 'ticks', 'tick-ms', 'contract']);
+const VALUE_FLAGS = new Set([
+  'strategy',
+  'id',
+  'name',
+  'network',
+  'capital',
+  'capital-a',
+  'capital-b',
+  'ticks',
+  'tick-ms',
+  'contract',
+]);
 const BOOL_FLAGS = new Set(['topup']);
 
 /**
- * Parse `session` argv: --strategy/--id/--capital/--capital-a/--capital-b/
- * --ticks/--tick-ms/--contract/--topup. Throws on unknown flag or missing value.
+ * Parse `session` argv: --strategy/--id/--name/--network/--capital/
+ * --capital-a/--capital-b/--ticks/--tick-ms/--contract/--topup. Throws on
+ * unknown flag or missing value.
  *
  * `--capital N` is shorthand for `--capital-a N --capital-b N`; an explicit
  * `--capital-a/-b` wins over `--capital` for that side.
@@ -49,6 +64,8 @@ export function parseSessionArgs(argv: readonly string[]): SessionArgs {
   return {
     strategy: typeof raw.strategy === 'string' ? raw.strategy : undefined,
     id: typeof raw.id === 'string' ? raw.id : undefined,
+    name: typeof raw.name === 'string' ? raw.name : undefined,
+    network: typeof raw.network === 'string' ? raw.network : undefined,
     capital,
     capitalA: typeof raw['capital-a'] === 'string' ? BigInt(raw['capital-a']) : capital,
     capitalB: typeof raw['capital-b'] === 'string' ? BigInt(raw['capital-b']) : capital,

@@ -25,6 +25,13 @@ describe('parseSessionArgs', () => {
     expect(args.topup).toBe(true);
   });
 
+  it('parses --name and --network alongside the id', () => {
+    const args = parseSessionArgs(['--strategy', 'mm', '--id', 'alice', '--name', 'Alice', '--network', 'preprod']);
+    expect(args.id).toBe('alice');
+    expect(args.name).toBe('Alice');
+    expect(args.network).toBe('preprod');
+  });
+
   it('lets explicit capital-a/-b win over --capital per side', () => {
     const args = parseSessionArgs(['--strategy', 'mm', '--capital', '100', '--capital-b', '999']);
     expect(args.capitalA).toBe(100n);

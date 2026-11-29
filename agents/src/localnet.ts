@@ -74,6 +74,32 @@ export async function requireLocalnet(): Promise<void> {
   log('localnet ok: node :9944 · indexer :8088 · proof-server :6300');
 }
 
+/**
+ * Preprod preflight: the wallet serve (`:9933` by default) plus a reachable
+ * proof server. Indexer/RPC live on Blockfrost — probed lazily by the first
+ * connect rather than here (they're remote and rate-limited).
+ */
+export async function requirePreprod(): Promise<void> {
+  const serveUrl = process.env.AMM_SERVE_URL ?? 'ws://127.0.0.1:9933';
+  const servePort = Number(new URL(serveUrl).port || 80);
+  if (!(await tcpOpen('127.0.0.1', servePort))) {
+    throw new Error(`preprod wallet serve not reachable on :${servePort} — run the serve-loop (docs/runbook.md § preflight)`);
+  }
+  const proof = process.env.AMM_PROOF_SERVER ?? 'http://127.0.0.1:6300';
+  const health = await fetch(`${proof}/healthz`).catch(() => null);
+  if (health && !health.ok && health.status !== 404) {
+    throw new Error(`proof server ${proof} unhealthy (${health.status})`);
+  }
+  log(`preprod ok: serve :${servePort} · proof ${proof}`);
+}
+
+/** Network-aware preflight dispatcher. */
+export async function requireNetwork(network: 'localnet' | 'preprod' | 'mainnet'): Promise<void> {
+  if (network === 'localnet') return requireLocalnet();
+  if (network === 'preprod') return requirePreprod();
+  throw new Error('mainnet is not wired yet — use localnet or preprod');
+}
+
 /** Deploy a fresh faucet-open pool via the CLI; returns the contract address. */
 export async function deployPool(): Promise<string> {
   log('deploying fresh pool (faucet open, ~1-4 min)…');
