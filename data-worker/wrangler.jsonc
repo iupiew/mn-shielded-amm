@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mn-amm-history",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-10-01",
+  // Public dashboard data plane: `scripts/sync-dashboard.mjs` mirrors the
+  // local history dir (pool.jsonl, agents/live.json, run-meta.json, …) into
+  // the KV namespace bound here as HISTORY.
+  // Set the real namespace id in a gitignored wrangler override or use
+  // `wrangler deploy --define`-free env: `pnpm wrangler kv namespace create
+  // history` prints the id; put it in `data-worker/.env.staging` (or export
+  // CLOUDFLARE_KV_HISTORY_ID and sync via wrangler CLI remote binding).
+  "kv_namespaces": [
+    { "binding": "HISTORY", "id": "__CLOUDFLARE_KV_HISTORY_ID__" }
+  ]
+}
