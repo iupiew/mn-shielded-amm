@@ -132,7 +132,16 @@ export class PriceSampler {
     // quiet pool doesn't bloat pool.jsonl.
     this.ring.push(sample);
     if (this.ring.length > this.ringSize) this.ring.shift();
-    if (distinct) this.enqueueAppend(JSON.stringify(sample));
+    if (distinct) {
+      // Stamp coin colors (rarely distinct → written once) so chart consumers
+      // can resolve token names without another network round-trip.
+      const withColors = {
+        ...sample,
+        colorAHex: state.colorAHex,
+        colorBHex: state.colorBHex,
+      };
+      this.enqueueAppend(JSON.stringify(withColors));
+    }
   }
 
   private enqueueAppend(line: string): void {

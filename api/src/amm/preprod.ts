@@ -142,6 +142,8 @@ export interface PreprodAmmOptions {
   /** Policy guard for agent actions. Default: built from AMM_POLICY_FILE / policy.json (no file = permissive). */
   readonly policy?: PolicyGuard;
   readonly logger?: Logger;
+  /** Suffix isolating this instance's private-state store (sampler vs runners in one process). */
+  readonly storeSuffix?: string;
 }
 
 export interface PreprodAmm {
@@ -701,11 +703,15 @@ export async function createPreprodAmm(options: PreprodAmmOptions = {}): Promise
   };
 
   const zkConfigProvider = new NodeZkConfigProvider(managedDir);
+  // Per-instance store isolation (sampler + runners share one process); the
+  // default keeps the historical name so existing caches stay valid.
+  const storeSuffix = options.storeSuffix ?? '';
   const providers = {
     privateStateProvider: levelPrivateStateProvider({
-      privateStateStoreName: `${poolPrivateStateKey}_preprod`,
+      privateStateStoreName: `${poolPrivateStateKey}_preprod${storeSuffix}`,
       privateStoragePasswordProvider: () => Promise.resolve(PRIVATE_STORAGE_PASSWORD),
       accountId: 'mn-preprod-cli',
+      ...(storeSuffix ? { midnightDbName: `midnight-level-db_preprod${storeSuffix}` } : {}),
     }),
     publicDataProvider: indexerPublicDataProvider(indexerUri, indexerWsUri),
     zkConfigProvider,
@@ -762,7 +768,7 @@ export async function createPreprodAmm(options: PreprodAmmOptions = {}): Promise
     contractAddress,
     compiledContract,
     initialPrivateState,
-    privateStateId: poolPrivateStateKey,
+    privateStateId: poolPrivateStateKey + storeSuffix,
     coins,
     policy: options.policy ?? createFilePolicyGuard(),
     logger: options.logger,
