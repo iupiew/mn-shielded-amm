@@ -159,6 +159,52 @@ To get the raw code for a failed step:
 The API already retries once: `submitTx` failure → 20 s wait → node-RPC
 resubmit, treating 182/193 on the resubmit as landed (proven attempt 13).
 
+## Preprod live demo (the user path — UI + TUI + agents)
+
+The demo stack: hosted sponsor `/balance` + local proof server + local serve
+(one `mn.amm` pool contract is live). Everything binds `AMM_HISTORY_DIR` so
+one shared dir feeds CLI, TUI and the UI.
+
+```bash
+# Infra must be up (preflight covers it): serve :9933 · proof :6300 · bf-proxy :8546
+export AMM_PROOF_SERVER=http://127.0.0.1:6300   # local proof (hosted 524s on big proves)
+export AMM_BALANCE_SERVER=https://api-preprod.1am.xyz   # sponsor /balance only
+export AMM_SERVE_URL=ws://127.0.0.1:9933        # explicit: CLI defaults to :9932 (localnet owner)
+export AMM_WALLET=mn-amm-agent                  # 5000 NIGHT agent wallet
+export AMM_HISTORY_DIR=history/preprod          # shared journal dir (UI/TUI/CLI/agents)
+export AMM_NETWORK=preprod                      # CLI default is localnet — pin it
+
+# 1) read the market (first pool-state call: keys + wallet sync ≈1-3.5 min; quote instant)
+node cli/src/cli.ts pool-state --json           # tokenA/tokenB tickers from tokens.json
+node cli/src/cli.ts quote AtoB 1000 --json
+node cli/src/cli.ts balance --json              # (AMM_NETWORK pins network for all three)
+
+# 2) swap for real (~1-5 min: pre-prove + pre-balance + serve submit)
+node cli/src/cli.ts swap AtoB 1000 --execute --json
+
+# 3) price sampling: fastest via the TUI (sampler + trade journal built in)
+AMM_HISTORY_DIR=history/preprod node tui/dist/index.js   # leave open — it samples every 10s
+
+# 4) watch-only UI against the same dir (agent sessions also append here)
+AMM_HISTORY_DIR=history/preprod pnpm --filter mn-amm-ui run dev   # :3000, watch mode
+
+# 5) or generate motion from a named agent session (mm/mr trades every tick when off-peg)
+node cli/src/cli.ts agent run --network preprod --strategy mm --id alice --name Alice --ticks 4 --tick-ms 20000
+```
+
+Chart signals: `history/preprod/pool.jsonl` drives the price line/candles
+(colors are stamped onto samples in run 2+), `agents/*.jsonl` the trade
+journal (`trade.jsonl`-style swaps → entry/exit markers, `run-meta.json` +
+`agents/results.jsonl` the agent cards). Swaps through the UI use the
+browser wallet's own local vault; the CLI/TUI/agents share the serve wallet
+`mn-amm-agent` and its shielded cache (`AMM_WALLET`), while the hosted
+sponsor only /balance-reads.
+
+Expect 1-5 min per on-chain op and occasional "intent rejected → temporarily
+banned" bursts: stale pending intents (TTL) + ~1h submit-hash bans. The
+dust-guard auto-restarts serve; wait it out or bump intent age before
+retrying (§ submit rejection below).
+
 ## Running the 12-step preprod harness (Leg B)
 
 ```bash

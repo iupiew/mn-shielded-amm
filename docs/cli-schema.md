@@ -25,11 +25,11 @@ Amounts are **atomic units** (10⁻⁶ base units), non-negative integers.
 | `remove-liquidity <shares>` | shares | LP withdrawal (pro-rata A+B); slippage bounds both payouts | dry-run by default |
 | `pause` / `unpause` | — | Admin pause control; skips submission when already in target state | dry-run by default |
 | `pools list` | — | Dump the named-pool registry | no |
-| `pools add <name> <contract>` | name, contract | Register a pool (`--network-id` optional) | file only |
+| `pools add <name> <contract>` | name, contract | Register a pool (`--network` optional) | file only |
 | `pools remove <name>` | name | Unregister a pool (unknown name → usage error) | file only |
 | `pools deploy <name>` | name | Deploy a new pool contract and register it (see [Networks](#networks)) | dry-run by default |
 | `agent strategies [--json]` | — | List bundled trading strategies (shells out to `agents/dist/index.js strategies`) | no |
-| `agent run --strategy <id>` | — | Run one agent session on localnet: faucet the capital allocation, then trade each tick (shells out to `agents/dist/index.js session`); without `--contract`/`--pool`/`AMM_CONTRACT` the session deploys its own pool | localnet only |
+| `agent run --strategy <id>` | — | Run one agent session: faucet the capital allocation, then trade each tick (shells out to `agents/dist/index.js session`). On localnet without `--contract`/`--pool`/`AMM_CONTRACT` it deploys its own pool; on preprod it trades the deployed pool (default or `--pool`/`--contract`) with the shared wallet | no (reads + `--execute`-less faucets via the session) |
 | `agent status` | — | Sessions from `history/agents/live.json` (+ latest net worth per `history/agents/<id>.jsonl`) | no |
 | `help`, `-h`, `--help` | — | Print usage (also prints on missing command) | — |
 
@@ -44,7 +44,8 @@ the deployed default pool. `pools` subcommands never need a contract.
 | `--contract <hex>` | value | all except `pools` | `AMM_CONTRACT` env | 64 hex chars |
 | `--pool <name>` | value | all except `pools` | — | Resolved via the registry file; overridden by `--contract` |
 | `--wallet <name>` | value | all except `pools`; `pools deploy` (localnet) | `AMM_WALLET` env, else localnet `devnet-main` / preprod `mn-amm-agent` | |
-| `--network-id <id>` | value | all | `AMM_NETWORK_ID` env or `undeployed` | `undeployed` (localnet) \| `preprod` |
+| `--network <name>` | value | all | `AMM_NETWORK` / `AMM_NETWORK_ID` env or `localnet` | Canonical switch: `localnet` \| `preprod` \| `mainnet` (mainnet not wired yet); `localnet` is our alias for the SDK's `undeployed` |
+| `--network-id <id>` | value | all | (same as `--network`) | Compat alias for `--network`: `undeployed` \| `preprod` |
 | `--slippage-bps <n>` | value | `quote`, `swap`, `add-liquidity`, `remove-liquidity`, `seed` | `0` | Integer 0–10000; bounds the `min*` fields of quotes |
 | `--amount-a <n>` | value | `faucet`, `seed` | `1000000` | |
 | `--amount-b <n>` | value | `faucet`, `seed` | `1000000` | |
@@ -57,6 +58,7 @@ the deployed default pool. `pools` subcommands never need a contract.
 | `--faucet-open` | bool | `pools deploy` | off (faucet closed) | Open the faucet on the newly deployed pool |
 | `--strategy <id>` | value | `agent run` | required | Strategy id or slug (`agent strategies` lists them) |
 | `--id <name>` | value | `agent run` | strategy slug | Session id (history/live file name + wallet prefix) |
+| `--name <label>` | value | `agent run` | the session id | Display name in logs, journal (`agent` field) and `live.json` |
 | `--capital <n>` | value | `agent run` | strategy default | Allocation per side; shorthand for `--capital-a` + `--capital-b` |
 | `--capital-a <n>` | value | `agent run` | strategy default | Per-side allocation in atomic units (wins over `--capital` per side) |
 | `--capital-b <n>` | value | `agent run` | strategy default | |
@@ -73,7 +75,8 @@ Unknown flags are rejected by the parser (`exit 2`) before any command runs.
 | --- | --- | --- | --- |
 | `AMM_CONTRACT` | CLI | — | Pool contract address when no `--contract`/`--pool` is given (`agent run` forwards it to the session) |
 | `AMM_HISTORY_DIR` | CLI / agents | `history` | History directory: `pool.jsonl`, `trades.jsonl`, `agents/*` (status view, journal, session runner) |
-| `AMM_NETWORK_ID` | CLI | `undeployed` | Default for `--network-id` |
+| `AMM_NETWORK` | CLI / agents | — | Default for `--network` / `--network-id` (`localnet` \| `preprod` \| `mainnet`) |
+| `AMM_NETWORK_ID` | CLI / agents | `undeployed` | Compat default: the same switch written in SDK names |
 | `AMM_POOLS_FILE` | CLI (registry) | `<cwd>/pools.json` | Named-pool registry file location |
 | `AMM_SEED_PATH` | CLI / api | `.spike/agent-seed-export.json` | Agent seed export for preprod deploy and proving |
 | `AMM_SERVE_URL` | CLI / api | `ws://127.0.0.1:9932` (`ws://127.0.0.1:9933` preprod) | `mn serve` DApp-Connector WebSocket; `MN_SERVE_URL` accepted as a legacy fallback in `pools deploy` |
@@ -162,8 +165,11 @@ Success payload keys per command (after the always-present `command`, and
   with `agent: "cli"` (best-effort; a journaling failure warns on stderr but
   does not fail the command). Swaps record the execution price (out per in,
   normalized to B per A); faucet/seed/liquidity ops read the pool price once.
-- `agent run` is localnet-only and requires the agents build
-  (`pnpm --filter mn-amm-agents run build`); it uses its own per-session
-  wallets (`agent-<id>`, serve ports from 9950) — `--wallet` does not apply.
+- `agent run` requires the agents build (`pnpm --filter mn-amm-agents run
+  build`). Localnet uses its own per-session wallets (`agent-<id>`, serve
+  ports from 9950) — `--wallet` does not apply; preprod uses the ONE shared
+  wallet (`AMM_WALLET`, default `mn-amm-agent`) served by the pre-existing
+  serve-loop, and `--name` is what tells agents apart in the journal.
   Sessions faucet their capital once at start (no implicit top-up; `--topup`
-  opts in) and heartbeat into `history/agents/live.json`.
+  opts in) and heartbeat into `history/agents/live.json` (per-network
+  `AMM_HISTORY_DIR`, default `history/` localnet · `history/preprod` preprod).

@@ -16,6 +16,7 @@ const VALUE_FLAGS = new Set([
   'contract',
   'pool',
   'wallet',
+  'network',
   'network-id',
   'slippage-bps',
   'amount-a',
@@ -24,6 +25,7 @@ const VALUE_FLAGS = new Set([
   'salt',
   'strategy',
   'id',
+  'name',
   'capital',
   'capital-a',
   'capital-b',
@@ -56,26 +58,28 @@ Commands:
                                   LP deposit; add --execute to submit
   remove-liquidity <shares>       LP withdrawal; add --execute to submit
   pools list                      list named pools from the registry file
-  pools add <name> <contract>     register a pool (optional --network-id)
+  pools add <name> <contract>     register a pool (optional --network)
   pools deploy <name>             deploy a new pool contract and register it;
-                                 --network-id preprod uses the agent seed +
+                                 --network preprod uses the agent seed +
                                  scripts/preprod-deploy.mjs, otherwise localnet
                                  via mn contract deploy (owner = serve wallet)
   pools remove <name>             unregister a pool
   agent strategies [--json]       list bundled trading strategies (shells out
                                   to the agents workspace build)
-  agent run --strategy <id>       run one agent session on localnet: faucet a
-                                  capital allocation, then trade each tick;
+  agent run --strategy <id>       run one agent session: faucet a capital
+                                  allocation, then trade each tick; works on
+                                  localnet (deploys its own pool when no
+                                  --contract/--pool) and preprod (trades the
+                                  deployed pool; same wallet, --name labels
+                                  the agent in journals/dashboard);
                                   --capital N is shorthand for both sides;
-                                  --topup lets the agent re-mint on drain;
-                                  without --contract/--pool the session
-                                  deploys its own fresh pool
+                                  --topup lets the agent re-mint on drain
   agent status                    running/stopped sessions from
                                   history/agents/live.json + latest net worth
 
 Options:
   --contract <hex>               pool contract address (or AMM_CONTRACT env);
-                                 with --network-id preprod it defaults to the
+                                 with --network preprod it defaults to the
                                  deployed pool
   --pool <name>                  resolve a registered pool name from the
                                  registry (pools.json / AMM_POOLS_FILE);
@@ -83,10 +87,16 @@ Options:
   --wallet <name>                wallet name (default: AMM_WALLET env, else
                                  localnet devnet-main / preprod coin-cache
                                  wallet mn-amm-agent)
-  --network-id <id>              undeployed (localnet, default) | preprod (alpha:
-                                 agent seed wallet, ProofStation proving, fees
-                                 sponsored, live coins from the midnight balance
-                                 cache with a file vault fallback)
+  --network <name>               localnet (default) | preprod | mainnet — the
+                                 canonical switch (env: AMM_NETWORK);
+                                 localnet aliases the SDK's undeployed
+  --network-id <id>              compat alias for --network (undeployed |
+                                 preprod); with preprod: agent seed wallet,
+                                 ProofStation proving, fees sponsored, live
+                                 coins from the midnight balance cache with a
+                                 file vault fallback
+  --name <label>                 agent run: display name in logs, journals
+                                 and live.json (default: session id)
   --slippage-bps <n>             quote/swap slippage in basis points 0-10000 (default: 0)
   --amount-a <n> --amount-b <n>  faucet mint amounts in atomic units (default: 1000000)
   --no-sync                      (localnet) read wallet coin cache without refreshing it
@@ -310,15 +320,31 @@ async function main(): Promise<number> {
   let createNodeAmm: typeof import('mn-amm-api/dist/api/src/amm/node.js').createNodeAmm;
   let createPreprodAmm: typeof import('mn-amm-api/dist/api/src/amm/preprod.js').createPreprodAmm;
   let DEFAULT_PREPROD_CONTRACT: string;
+  let normalizeNetwork: typeof import('mn-amm-api/dist/api/src/amm/network.js').normalizeNetwork;
+  let sdkNetworkId: typeof import('mn-amm-api/dist/api/src/amm/network.js').sdkNetworkId;
+  let loadTokens: typeof import('mn-amm-api/dist/api/src/amm/token-registry.js').loadTokens;
   try {
     ({ createNodeAmm } = await import('mn-amm-api/dist/api/src/amm/node.js'));
     ({ createPreprodAmm, DEFAULT_PREPROD_CONTRACT } = await import('mn-amm-api/dist/api/src/amm/preprod.js'));
+    ({ normalizeNetwork, sdkNetworkId } = await import('mn-amm-api/dist/api/src/amm/network.js'));
+    ({ loadTokens } = await import('mn-amm-api/dist/api/src/amm/token-registry.js'));
   } catch (cause) {
     throw new Error(`cannot load api build (run: pnpm --filter mn-amm-api run build): ${cause instanceof Error ? cause.message : String(cause)}`);
   }
 
-  const networkId = flagStr(flags, 'network-id') ?? process.env.AMM_NETWORK_ID ?? 'undeployed';
-  const isPreprod = networkId === 'preprod';
+  // Canonical switch: --network localnet|preprod|mainnet (alias --network-id,
+  // env AMM_NETWORK / AMM_NETWORK_ID). `network` is our name; `networkId` is
+  // what the SDK expects ('undeployed' for localnet).
+  const networkFlag = flagStr(flags, 'network') ?? flagStr(flags, 'network-id');
+  const network = normalizeNetwork(
+    networkFlag ?? process.env.AMM_NETWORK ?? process.env.AMM_NETWORK_ID ?? 'localnet',
+  );
+  const networkId = sdkNetworkId(network);
+  const isPreprod = network === 'preprod';
+  // Token display names from tokens.json (AMM_TOKENS_FILE override).
+  const tokens = loadTokens();
+  const tickerOf = (color: string): { ticker: string; name: string; decimals: number } | null =>
+    tokens[color.toLowerCase()] ?? null;
   // `pools` manages the registry file only; `agent` may deploy its own pool
   // via the agents runner — neither requires a contract up front.
   const contract =
@@ -360,8 +386,8 @@ async function main(): Promise<number> {
         case 'add': {
           const name = positional[2];
           const address = positional[3];
-          if (!name || !address) throw new UsageError('usage: pools add <name> <contract-address> [--network-id X]');
-          const entry = registry.addPool(name, address, { networkId: flagStr(flags, 'network-id') });
+          if (!name || !address) throw new UsageError('usage: pools add <name> <contract-address> [--network localnet|preprod]');
+          const entry = registry.addPool(name, address, { networkId: networkFlag !== undefined ? networkId : undefined });
           emit(json, { command: 'pools add', name, ...entry });
           return 0;
         }
@@ -374,7 +400,7 @@ async function main(): Promise<number> {
         }
         case 'deploy': {
           const name = positional[2];
-          if (!name) throw new UsageError('usage: pools deploy <name> [--network-id preprod] [--salt <64-hex>] [--faucet-open] [--execute]');
+          if (!name) throw new UsageError('usage: pools deploy <name> [--network preprod] [--salt <64-hex>] [--faucet-open] [--execute]');
           const { randomBytes, createHash } = await import('node:crypto');
           const { writeFileSync, readFileSync } = await import('node:fs');
           const saltRaw = (flagStr(flags, 'salt') ?? randomBytes(32).toString('hex')).toLowerCase();
@@ -498,16 +524,19 @@ async function main(): Promise<number> {
           return runAgents(json ? ['strategies', '--json'] : ['strategies']);
 
         case 'run': {
-          if (isPreprod) throw new UsageError('agent run supports localnet only (omit --network-id preprod)');
           const strategy = flagStr(flags, 'strategy');
           if (!strategy) throw new UsageError('agent run requires --strategy <id> (see: mn-amm agent strategies)');
           const args = ['session', '--strategy', strategy];
-          for (const name of ['id', 'capital', 'capital-a', 'capital-b', 'ticks', 'tick-ms'] as const) {
-            const value = flagStr(flags, name);
-            if (value !== undefined) args.push(`--${name}`, value);
+          for (const flagName of ['id', 'name', 'capital', 'capital-a', 'capital-b', 'ticks', 'tick-ms'] as const) {
+            const value = flagStr(flags, flagName);
+            if (value !== undefined) args.push(`--${flagName}`, value);
           }
+          // Forward the canonical network so the session preflights + connects
+          // on the right side (localnet docker vs preprod serve/Blockfrost).
+          args.push('--network', network);
           if (flags.has('topup')) args.push('--topup');
-          // Optional target pool: forward when given, else the session deploys its own.
+          // Optional target pool: forward when given, else the session deploys
+          // its own (localnet) or defaults to the deployed pool (preprod).
           const explicit = flagStr(flags, 'contract') ?? process.env.AMM_CONTRACT;
           const poolName = flagStr(flags, 'pool');
           if (explicit) {
@@ -520,6 +549,10 @@ async function main(): Promise<number> {
             } catch (cause) {
               throw new UsageError(cause instanceof Error ? cause.message : String(cause));
             }
+          } else if (isPreprod) {
+            // Preprod sessions trade the known deployed pool (same default
+            // the other preprod commands use).
+            args.push('--contract', DEFAULT_PREPROD_CONTRACT);
           }
           return runAgents(args);
         }
@@ -589,6 +622,8 @@ async function main(): Promise<number> {
           colorLpHex: state.colorLpHex,
           lpSupply: state.lpSupply,
           paused,
+          tokenA: tickerOf(state.colorAHex),
+          tokenB: tickerOf(state.colorBHex),
         });
       } finally {
         close();
