@@ -113,7 +113,9 @@ function AgentCard({ session, samples }: { session: LiveSession; samples: readon
     <section className="card agent-card" data-testid={`agent-card-${session.id}`}>
       <div className="card-head">
         <h2>
-          <span className="agent-id">{session.id}</span>
+          <span className="agent-id" data-testid={`agent-name-${session.id}`}>
+            {session.name ?? session.id}
+          </span>
           <span className="agent-strategy"> {session.label}</span>
         </h2>
         <div className="badges">

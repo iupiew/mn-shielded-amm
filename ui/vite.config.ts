@@ -11,20 +11,22 @@ import topLevelAwait from 'vite-plugin-top-level-await';
 
 /**
  * Dev-only: serve the shared history written by PriceSampler / TradeJournal /
- * the agent runner (repo-root `history/`) under `/history/…`, so the Chart
- * and Agents tabs can poll without a backend. Prod builds don't include this —
- * the demo runs dev.
+ * the agent runner (repo-root `history/`, or AMM_HISTORY_DIR) under
+ * `/history/…`, so the Chart and Agents tabs can poll without a backend.
+ * Prod builds don't include this — the demo runs dev.
  *
  * Paths served:
  *   /history/pool.jsonl             pool price samples
  *   /history/trades.jsonl           trade journal (agent + cli)
- *   /history/agents/results.json    end-of-run summaries
+ *   /history/run-meta.json          latest run config/status
+ *   /history/agents/results.json    end-of-run summaries (latest)
+ *   /history/agents/results.jsonl   append-only run snapshot history
  *   /history/agents/live.json       running-session registry
  *   /history/agents/<id>.jsonl      one agent's net-worth samples
  */
-function historyDevServer(repoRoot: string): Plugin {
-  const flat = new Set(['pool.jsonl', 'trades.jsonl']);
-  const agentsFlat = new Set(['results.json', 'live.json']);
+function historyDevServer(historyRoot: string): Plugin {
+  const flat = new Set(['pool.jsonl', 'trades.jsonl', 'run-meta.json']);
+  const agentsFlat = new Set(['results.json', 'live.json', 'results.jsonl']);
   const safeId = /^[a-z0-9_-]{1,32}$/;
   return {
     name: 'amm-history-dev-server',
@@ -47,7 +49,7 @@ function historyDevServer(repoRoot: string): Plugin {
           res.end();
           return;
         }
-        void readFile(join(repoRoot, 'history', relative), 'utf8').then(
+        void readFile(join(historyRoot, relative), 'utf8').then(
           (text) => {
             res.setHeader('Content-Type', 'application/x-ndjson');
             res.end(text);
@@ -127,7 +129,12 @@ export default defineConfig({
     react(),
     tailwindcss(),
     wasm(),
-    historyDevServer(new URL('..', import.meta.url).pathname),
+    historyDevServer(
+      (() => {
+        const configured = process.env.AMM_HISTORY_DIR ?? 'history';
+        return configured.startsWith('/') ? configured : join(new URL('..', import.meta.url).pathname, configured);
+      })(),
+    ),
     zkKeysDevServer(new URL('..', import.meta.url).pathname),
     topLevelAwait({
       promiseExportName: '__tla',

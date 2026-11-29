@@ -47,7 +47,7 @@ import { LiquidityTab } from './components/LiquidityTab';
 import { MintTab } from './components/MintTab';
 import { PoolsTab, type PoolSelection } from './components/PoolsTab';
 import { SwapTab } from './components/SwapTab';
-import { TabNav, type Tab } from './components/TabNav';
+import type { Tab } from './components/TabNav';
 
 interface InfoState {
   readonly label: string;
@@ -432,6 +432,8 @@ export default function App() {
    *  action tabs all need an in-browser amm instance). */
   const watchOnly = watchMode && amm === null;
 
+  const watchOnlyTabs = watchOnly ? (['chart', 'agents'] as Tab[]) : undefined;
+
   // ── render: landing ──────────────────────────────────────────────────────
   if (view === 'landing') {
     return (
@@ -448,6 +450,12 @@ export default function App() {
           onRescan={doRescan}
           onCopyContract={() => void handleCopy(CONTRACT_ADDRESS)}
           onHome={goHome}
+          tab={tab}
+          onLaunch={() => {
+            setWatchMode(false);
+            setView('app');
+          }}
+          availableTabs={watchOnlyTabs}
         />
         <Landing
           ammConnected={amm !== null}
@@ -481,6 +489,12 @@ export default function App() {
           onRescan={doRescan}
           onCopyContract={() => void handleCopy(CONTRACT_ADDRESS)}
           onHome={goHome}
+          tab={tab}
+          onLaunch={() => {
+            setWatchMode(false);
+            setView('app');
+          }}
+          availableTabs={watchOnlyTabs}
         />
 
         {error && <ErrorBanner error={error} onClose={() => setError(null)} />}
@@ -517,6 +531,9 @@ export default function App() {
         onCopyContract={() => void handleCopy(selected.contract)}
         onHome={goHome}
         watchMode={watchMode}
+        tab={tab}
+        onTab={setTab}
+        availableTabs={watchOnlyTabs}
       />
 
       {error && <ErrorBanner key={error.raw} error={error} onClose={() => setError(null)} />}
@@ -530,8 +547,6 @@ export default function App() {
           <button onClick={() => setInfo(null)}>✕</button>
         </div>
       )}
-
-      <TabNav tab={tab} onTab={setTab} disabled={busy !== null} tabs={watchOnly ? ['chart', 'agents'] : undefined} />
 
       <main className="layout">
         {tab === 'swap' && amm && (

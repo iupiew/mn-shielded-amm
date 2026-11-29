@@ -34,6 +34,18 @@ cpSync(src, dest, {
 });
 console.log(`sync-ui-zk: ${src} → ${dest} (keys/*.prover excluded, dev-middleware only)`);
 
+// Token registry → ui/public/tokens.json (swap/balances/chart fetch /tokens.json).
+// Optional: a missing registry just means A/B fallback labels in the UI.
+const tokensSrc = join(root, 'tokens.json');
+const tokensDest = join(root, 'ui', 'public', 'tokens.json');
+if (existsSync(tokensSrc)) {
+  cpSync(tokensSrc, tokensDest);
+  console.log(`sync-ui-zk: ${tokensSrc} → ${tokensDest}`);
+} else {
+  console.log(`sync-ui-zk: no ${tokensSrc} — skipping token registry sync`);
+}
+
+
 // Pool registry → ui/public/pools.json (the Pools tab fetches /pools.json).
 // Optional: a missing registry just means an empty pool list in the UI.
 const poolsSrc = join(root, 'pools.json');

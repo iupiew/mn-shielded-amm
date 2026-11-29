@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AreaSeries,
+  CandlestickSeries,
   ColorType,
   createChart,
   createSeriesMarkers,
@@ -12,8 +13,15 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { PoolSample, TradeEvent } from 'mn-amm-api/dist/api/src/amm/history-core.js';
-import { samplePrice } from 'mn-amm-api/dist/api/src/amm/history-core.js';
+import {
+  buildCandles,
+  buildPositionMarks,
+  chooseBucketSec,
+  samplePrice,
+  type PositionMark,
+} from 'mn-amm-api/dist/api/src/amm/history-core.js';
 import { useHistoryFeed } from '../lib/chart-data';
+import { tokenTicker, useTokens } from '../lib/tokens';
 
 /** Sky-on-black palette — mirrors the :root tokens (canvas can't read CSS vars). */
 const PALETTE = {
@@ -118,18 +126,75 @@ interface Tip {
   readonly price: number | null;
 }
 
-/** Chart tab: TradingView area price + trade markers + recent trades. */
+/**
+ * Entry/exit legs → candle-mode markers (≤200): entries are arrows colored by
+ * swap direction (B→A buys A = up), exits are green circles.
+ */
+function buildPositionMarkers(marks: readonly PositionMark[], ts0Sec: number, ts1Sec: number): SeriesMarker<Time>[] {
+  const out: SeriesMarker<Time>[] = [];
+  for (const mark of marks) {
+    if (mark.time < ts0Sec || mark.time > ts1Sec) continue;
+    const side = mark.swapSide === 'BtoA' ? 'B→A' : 'A→B';
+    out.push(
+      mark.leg === 'exit'
+        ? {
+            time: mark.time as UTCTimestamp,
+            position: 'aboveBar',
+            color: PALETTE.green,
+            shape: 'circle',
+            size: 1.4,
+            text: `${mark.agent} · exit ${side}`,
+          }
+        : {
+            time: mark.time as UTCTimestamp,
+            position: mark.swapSide === 'BtoA' ? 'belowBar' : 'aboveBar',
+            color: mark.swapSide === 'BtoA' ? PALETTE.accent : '#f87171',
+            shape: mark.swapSide === 'BtoA' ? 'arrowUp' : 'arrowDown',
+            text: `${mark.agent} · entry ${side}`,
+          },
+    );
+    if (out.length >= 200) break;
+  }
+  return out;
+}
+
+/** Chart tab: TradingView price (area or candles) + trade/position markers + recent trades. */
 export function ChartTab() {
   const { samples, trades, updatedAt, error } = useHistoryFeed();
+  const { tokens } = useTokens();
+  // Token names: the feed's last colored sample names the pair (falls back to A/B).
+  const lastColored = useMemo(() => [...samples].reverse().find((s) => s.colorAHex || s.colorBHex), [samples]);
+  const tokenA = tokenTicker(tokens, lastColored?.colorAHex, 'A');
+  const tokenB = tokenTicker(tokens, lastColored?.colorBHex, 'B');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<'Area'> | null>(null);
+  const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const markersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const candleMarkersRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const tradesRef = useRef<readonly TradeEvent[]>(trades);
   const [tip, setTip] = useState<Tip | null>(null);
+  const [viewMode, setViewMode] = useState<'line' | 'candles'>('line');
 
   const seriesData = useMemo(() => buildSeriesData(samples), [samples]);
   const hasChart = seriesData.length >= 2;
+
+  // Candles: bucket the same samples at a "nice" size for the current span
+  // (minutes → 10-30 s buckets, hours → 5-30 min buckets).
+  const candleData = useMemo(() => {
+    if (samples.length < 2) return [];
+    const ts0 = samples[0]!.ts;
+    const ts1 = samples[samples.length - 1]!.ts;
+    const bucketSec = chooseBucketSec(Math.max(1, (ts1 - ts0) / 1000));
+    return buildCandles(samples, bucketSec).map((c) => ({
+      time: c.time as UTCTimestamp,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+    }));
+  }, [samples]);
+  const positionMarks = useMemo(() => buildPositionMarks(trades), [trades]);
 
   const latest = samples[samples.length - 1];
   const latestPrice = latest ? samplePrice(latest) : null;
@@ -174,9 +239,22 @@ export function ChartTab() {
       priceFormat: { type: 'price', precision: 6, minMove: 0.000001 },
     });
 
+    const candleSeries = chart.addSeries(CandlestickSeries, {
+      upColor: PALETTE.green,
+      downColor: '#f87171',
+      borderVisible: false,
+      wickUpColor: PALETTE.green,
+      wickDownColor: '#f87171',
+      priceLineColor: PALETTE.accent,
+      priceFormat: { type: 'price', precision: 6, minMove: 0.000001 },
+      visible: false,
+    });
+
     chartRef.current = chart;
     seriesRef.current = series;
+    candleSeriesRef.current = candleSeries;
     markersRef.current = createSeriesMarkers(series, []);
+    candleMarkersRef.current = createSeriesMarkers(candleSeries, []);
 
     // Snap the tooltip to the nearest trade marker under the crosshair.
     chart.subscribeCrosshairMove((param) => {
@@ -199,14 +277,17 @@ export function ChartTab() {
         setTip(null);
         return;
       }
-      const value = param.seriesData.get(series) as { value?: number } | undefined;
+      const areaPoint = param.seriesData.get(series) as { value?: number } | undefined;
+      const candlePoint = param.seriesData.get(candleSeries) as { close?: number } | undefined;
+      const price =
+        typeof areaPoint?.value === 'number' ? areaPoint.value : typeof candlePoint?.close === 'number' ? candlePoint.close : nearest.price;
       setTip({
         x: param.point.x,
         y: param.point.y,
         tsSec: Math.floor(nearest.ts / 1000),
         agent: nearest.agent,
         label: tradeLabel(nearest),
-        price: typeof value?.value === 'number' ? value.value : nearest.price,
+        price,
       });
     });
 
@@ -214,7 +295,9 @@ export function ChartTab() {
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
+      candleSeriesRef.current = null;
       markersRef.current = null;
+      candleMarkersRef.current = null;
     };
     // Guard on hasChart (not the ref) so we bail cleanly on the first render
     // when the container isn't mounted yet.
@@ -226,19 +309,32 @@ export function ChartTab() {
     tradesRef.current = trades;
   }, [trades]);
 
-  // Push fresh data/markers into the existing chart.
+  // Push fresh data/markers into the existing chart; toggle series visibility.
   useEffect(() => {
     const series = seriesRef.current;
+    const candleSeries = candleSeriesRef.current;
     const chart = chartRef.current;
     const markers = markersRef.current;
-    if (!series || !chart || !markers || seriesData.length === 0) return;
+    const candleMarkers = candleMarkersRef.current;
+    if (!series || !candleSeries || !chart || !markers || !candleMarkers || seriesData.length === 0) return;
+
+    const candleMode = viewMode === 'candles';
+    series.applyOptions({ visible: !candleMode });
+    candleSeries.applyOptions({ visible: candleMode });
 
     series.setData(seriesData);
+    candleSeries.setData(candleData);
     const ts0 = seriesData[0]!.time as number;
     const ts1 = seriesData[seriesData.length - 1]!.time as number;
-    markers.setMarkers(buildMarkers(trades, ts0, ts1));
+    if (candleMode) {
+      markers.setMarkers([]);
+      candleMarkers.setMarkers(buildPositionMarkers(positionMarks, ts0, ts1));
+    } else {
+      candleMarkers.setMarkers([]);
+      markers.setMarkers(buildMarkers(trades, ts0, ts1));
+    }
     chart.timeScale().fitContent();
-  }, [seriesData, trades]);
+  }, [seriesData, candleData, trades, positionMarks, viewMode]);
 
   // Tooltip box anchored inside the plot, clamped to its edges.
   const tipStyle = useMemo(() => {
@@ -254,8 +350,24 @@ export function ChartTab() {
     <div className="chart-layout">
       <section className="card span-2" data-testid="chart-card">
         <div className="card-head">
-          <h2>Price · B per A</h2>
+          <h2 data-testid="chart-title">Price · {tokenB} per {tokenA}</h2>
           <div className="badges">
+            <button
+              type="button"
+              className={`chip chart-mode${viewMode === 'line' ? '' : ' muted'}`}
+              onClick={() => setViewMode('line')}
+              data-testid="chart-mode-line"
+            >
+              line
+            </button>
+            <button
+              type="button"
+              className={`chip chart-mode${viewMode === 'candles' ? '' : ' muted'}`}
+              onClick={() => setViewMode('candles')}
+              data-testid="chart-mode-candles"
+            >
+              candles
+            </button>
             {latestPrice !== null && (
               <span className="badge" data-testid="chart-latest-price">
                 {latestPrice.toFixed(6)}
@@ -295,6 +407,12 @@ export function ChartTab() {
           <span><i style={{ background: TRADE_COLOR.addLiquidity }} /> add LP</span>
           <span><i style={{ background: TRADE_COLOR.removeLiquidity }} /> remove LP</span>
           <span><i style={{ background: TRADE_COLOR.faucet }} /> faucet/seed</span>
+          {viewMode === 'candles' && (
+            <>
+              <span><i style={{ background: PALETTE.accent }} /> entry</span>
+              <span><i style={{ background: PALETTE.green }} /> exit</span>
+            </>
+          )}
           <span className="chart-attribution">
             <a href="https://www.tradingview.com" target="_blank" rel="noreferrer">
               Charts by TradingView

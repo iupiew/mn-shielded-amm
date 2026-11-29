@@ -1,5 +1,6 @@
 import type { PoolBalance, PoolState } from 'mn-amm-api/dist/api/src/amm/types.js';
 import { fmtBig, truncHex } from '../lib/format';
+import { fmtTokens, type TokenMap, tokenTicker, useTokens } from '../lib/tokens';
 
 interface BalancesPanelProps {
   readonly balance: PoolBalance | null;
@@ -10,21 +11,27 @@ interface BalancesPanelProps {
 }
 
 interface BalanceRowProps {
+  /** Row identity + testid suffix (`A`/`B`/`LP`). */
   readonly symbol: string;
+  /** Display ticker from tokens.json (falls back to `symbol`). */
+  readonly ticker?: string;
+  /** Atomic-unit amount formatted with the token's decimals. */
   readonly colorHex?: string;
   readonly total: bigint;
   readonly coinCount: number;
   readonly totalTestId: string;
+  readonly tokens: TokenMap;
 }
 
-function BalanceRow({ symbol, colorHex, total, coinCount, totalTestId }: BalanceRowProps) {
+function BalanceRow({ symbol, ticker, colorHex, total, coinCount, totalTestId, tokens }: BalanceRowProps) {
+  const label = ticker ?? symbol;
   return (
     <div className="balance-row" data-testid={`balance-${symbol}`}>
       <span className="balance-symbol mono" title={colorHex ?? symbol}>
-        {symbol}
+        {label}
       </span>
-      <span className="balance-total" data-testid={totalTestId}>
-        {fmtBig(total)}
+      <span className="balance-total tabular-nums" data-testid={totalTestId} title={`${fmtBig(total)} atomic`}>
+        {fmtTokens(tokens, colorHex, total)}
       </span>
       <span className="balance-count dim small">
         {coinCount} coin{coinCount === 1 ? '' : 's'}
@@ -35,6 +42,7 @@ function BalanceRow({ symbol, colorHex, total, coinCount, totalTestId }: Balance
 
 /** Per-token wallet balances (A / B / LP + collapsed other colors). */
 export function BalancesPanel({ balance, error, pool, busy, onRefresh }: BalancesPanelProps) {
+  const { tokens } = useTokens();
   return (
     <section className="card" data-testid="balance-card">
       <div className="card-head">
@@ -57,17 +65,21 @@ export function BalancesPanel({ balance, error, pool, busy, onRefresh }: Balance
         <div className="balance-rows">
           <BalanceRow
             symbol="A"
+            ticker={tokenTicker(tokens, pool?.colorAHex, 'A')}
             colorHex={pool?.colorAHex}
             total={balance.totalA}
             coinCount={balance.coinA.length}
             totalTestId="total-a"
+            tokens={tokens}
           />
           <BalanceRow
             symbol="B"
+            ticker={tokenTicker(tokens, pool?.colorBHex, 'B')}
             colorHex={pool?.colorBHex}
             total={balance.totalB}
             coinCount={balance.coinB.length}
             totalTestId="total-b"
+            tokens={tokens}
           />
           <BalanceRow
             symbol="LP"
@@ -75,6 +87,7 @@ export function BalancesPanel({ balance, error, pool, busy, onRefresh }: Balance
             total={balance.totalLp}
             coinCount={balance.lpCoins.length}
             totalTestId="total-lp"
+            tokens={tokens}
           />
           <details className="other-coins" data-testid="other-coins">
             <summary>

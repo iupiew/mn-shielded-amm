@@ -8,6 +8,7 @@ import type {
 } from 'mn-amm-api/dist/api/src/amm/types.js';
 import { friendlyMessage } from '../lib/errors';
 import { fmtBig, isValidAmount } from '../lib/format';
+import { fmtTokens, tokenTicker, useTokens } from '../lib/tokens';
 import type { ActionContext, Refreshers } from '../lib/actions';
 import type { BrowserAmm } from '../lib/wallet';
 import type { Tab } from './TabNav';
@@ -35,6 +36,7 @@ interface SwapTabProps extends ActionContext {
 export function SwapTab(props: SwapTabProps) {
   const { amm, pool, poolError, poolUpdatedAt, balance, balanceError, paused, pausedError, vaultTick, refreshers, onNavigate } =
     props;
+  const { tokens } = useTokens();
   const { runAction, busy, elapsed } = props;
 
   const [side, setSide] = useState<SwapSide>('AtoB');
@@ -105,13 +107,18 @@ export function SwapTab(props: SwapTabProps) {
       return {
         label: 'Swap settled',
         txId: result.txId,
-        detail: `${fmtBig(result.quote.amountIn)} ${current.quote.side === 'AtoB' ? 'A→B' : 'B→A'} → ${fmtBig(result.quote.amountOut)} out`,
+        detail: `${fmtTokens(tokens, side === 'AtoB' ? pool?.colorAHex : pool?.colorBHex, result.quote.amountIn)} ${current.quote.side === 'AtoB' ? `${tokenA}→${tokenB}` : `${tokenB}→${tokenA}`} → ${fmtTokens(tokens, outColorHex, result.quote.amountOut)} ${outSymbol}`,
       };
     });
   };
 
   const pausedNow = paused === true;
-  const inSymbol = side === 'AtoB' ? 'A' : 'B';
+  // Token tickers (fall back to A/B when /tokens.json is missing the color).
+  const tokenA = tokenTicker(tokens, pool?.colorAHex, 'A');
+  const tokenB = tokenTicker(tokens, pool?.colorBHex, 'B');
+  const inSymbol = side === 'AtoB' ? tokenA : tokenB;
+  const outSymbol = side === 'AtoB' ? tokenB : tokenA;
+  const outColorHex = side === 'AtoB' ? pool?.colorBHex : pool?.colorAHex;
 
   return (
     <>
@@ -145,7 +152,7 @@ export function SwapTab(props: SwapTabProps) {
               disabled={busy !== null}
               data-testid="side-atob"
             >
-              A → B
+              {tokenA} → {tokenB}
             </button>
             <button
               className={`side-btn ${side === 'BtoA' ? 'active' : ''}`}
@@ -153,7 +160,7 @@ export function SwapTab(props: SwapTabProps) {
               disabled={busy !== null}
               data-testid="side-btoa"
             >
-              B → A
+              {tokenB} → {tokenA}
             </button>
           </div>
           <label className="field">
@@ -179,17 +186,17 @@ export function SwapTab(props: SwapTabProps) {
             ) : quote ? (
               <>
                 <div className="quote-line">
-                  <span>You receive (est.)</span>
-                  <strong>{fmtBig(quote.amountOut)}</strong>
+                  <span>You receive (est., {outSymbol})</span>
+                  <strong>{fmtTokens(tokens, outColorHex, quote.amountOut)}</strong>
                 </div>
                 <div className="quote-line dim">
-                  <span>Min. with slippage tolerance</span>
-                  <span>{fmtBig(quote.minAmountOut)}</span>
+                  <span>Min. with slippage tolerance ({outSymbol})</span>
+                  <span>{fmtTokens(tokens, outColorHex, quote.minAmountOut)}</span>
                 </div>
                 <div className="quote-line dim">
                   <span>Reserves</span>
                   <span>
-                    {fmtBig(quote.reserveIn)} → {fmtBig(quote.reserveOut)}
+                    {fmtTokens(tokens, sideColorHex, quote.reserveIn)} {inSymbol} · {fmtTokens(tokens, outColorHex, quote.reserveOut)} {outSymbol}
                   </span>
                 </div>
               </>

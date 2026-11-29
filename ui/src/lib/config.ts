@@ -12,13 +12,56 @@ export const CONTRACT_ADDRESS =
   '763da12c33dd0e770ecc53c1bad8ac4be4f0ff26bba51050697b73ec7a2a8089';
 
 /**
- * Network selection via env. 'preprod' (default) connects to the deployed
- * preprod pool; 'undeployed' targets a local `mn localnet up` node (the
- * Midnight connector's id for the dev chain — demo:agents:ui sets this).
+ * Network selection via env or the header switcher's localStorage override
+ * (`mn.network`, written pickNetwork()-side — the setting sticks through
+ * reloads). Priority: localStorage > VITE_MN_NETWORK > 'preprod'
+ * (default connects to the deployed preprod pool; 'undeployed' targets a
+ * local `mn localnet up` node — demo:agents:ui sets this).
  * VITE_MN_NETWORK=localnet is accepted as a readable alias for 'undeployed'.
  */
-const rawNetwork = (import.meta.env.VITE_MN_NETWORK as string | undefined) || 'preprod';
-export const NETWORK_ID = rawNetwork === 'localnet' ? 'undeployed' : rawNetwork;
+const STORED_NETWORK_KEY = 'mn.network';
+
+/** The stored override, if any (browser only). */
+export function storedNetworkId(): string | undefined {
+  try {
+    const stored = localStorage.getItem(STORED_NETWORK_KEY);
+    return stored ? stored : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+interface NetworkOptionDraft {
+  readonly id: string;
+  readonly label: string;
+  readonly enabled: boolean;
+}
+
+/** Connect-screen picker options. Mainnet is listed but disabled (dApp is preprod/localnet only). */
+const DEFAULT_NETWORK_OPTIONS: readonly NetworkOptionDraft[] = [
+  { id: 'mainnet', label: 'mainnet', enabled: false },
+  { id: 'preprod', label: 'preprod', enabled: true },
+  { id: 'undeployed', label: 'localnet', enabled: true },
+];
+
+const envNetwork = (import.meta.env.VITE_MN_NETWORK as string | undefined) || undefined;
+const initialNetworkId = storedNetworkId() ?? envNetwork ?? 'preprod';
+export const NETWORK_ID = initialNetworkId === 'localnet' ? 'undeployed' : initialNetworkId;
+
+/** Persist a network pick (localStorage) and re-init the whole app via page reload. */
+export function pickNetwork(id: string): void {
+  try {
+    if (id === 'preprod' && !envNetwork) {
+      // No env default to shadow — clear the override entirely (default = preprod).
+      localStorage.removeItem(STORED_NETWORK_KEY);
+    } else {
+      localStorage.setItem(STORED_NETWORK_KEY, id);
+    }
+  } catch {
+    // Private-mode localStorage may refuse — switching becomes a harmless no-op.
+  }
+  window.location.reload();
+}
 
 /** User-facing network label for chips/badges ('undeployed' shows as 'localnet'). */
 export const NETWORK_LABEL = NETWORK_ID === 'undeployed' ? 'localnet' : NETWORK_ID;
@@ -29,12 +72,7 @@ export interface NetworkOption {
   readonly enabled: boolean;
 }
 
-/** Connect-screen picker options. Mainnet is listed but disabled (dApp is preprod/localnet only). */
-export const NETWORK_OPTIONS: readonly NetworkOption[] = [
-  { id: 'mainnet', label: 'mainnet', enabled: false },
-  { id: 'preprod', label: 'preprod', enabled: true },
-  { id: 'undeployed', label: 'localnet', enabled: true },
-];
+export const NETWORK_OPTIONS: readonly NetworkOption[] = DEFAULT_NETWORK_OPTIONS;
 
 /** Normalize a wallet-reported network id ('localnet', 'Preprod', …) to our ids. */
 export function normalizeNetworkId(raw: string): string {
@@ -88,3 +126,18 @@ export const PROVER_URI =
  * and are not part of the deployed bundle (scripts/sync-ui-zk.mjs).
  */
 export const ZK_BASE_URI = (import.meta.env.VITE_MN_ZK_BASE as string | undefined) || undefined;
+
+/**
+ * History feed host: dev → the vite middleware (same origin, no prefix);
+ * deployed dashboard → the data Worker (`VITE_MN_HISTORY_BASE`, served by
+ * data-worker/worker.mjs and refreshed by scripts/sync-dashboard.mjs).
+ * Paths below it mirror the journal tree exactly: `pool.jsonl`,
+ * `agents/live.json`, `run-meta.json`, …
+ */
+export const HISTORY_BASE = (import.meta.env.VITE_MN_HISTORY_BASE as string | undefined) || '';
+
+/** Build a /history/… URL against the active feed host. */
+export function historyUrl(path: string): string {
+  const suffix = path.startsWith('history/') ? path.slice('history/'.length) : path;
+  return `${HISTORY_BASE}/history/${suffix.replace(/^\//, '')}`;
+}

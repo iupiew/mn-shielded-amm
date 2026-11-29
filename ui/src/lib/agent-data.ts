@@ -13,10 +13,13 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { historyUrl } from './config';
 
 /** Same shape as agents/src LiveSessionEntry. */
 export interface LiveSession {
   readonly id: string;
+  /** Display name from --name (defaults to the id when the agent omitted it). */
+  readonly name?: string;
   readonly strategy: string;
   readonly label: string;
   readonly contract: string;
@@ -58,6 +61,7 @@ export interface AgentResultRow {
 
 export interface AgentRunResult {
   readonly ts: number;
+  readonly network?: string;
   readonly contract: string;
   readonly ticks: number;
   readonly tickMs: number;
@@ -113,7 +117,7 @@ export function useAgentFeed(pollMs = 2000): AgentFeed {
 
   const load = useCallback(async (signal: AbortSignal) => {
     try {
-      const liveRaw = await fetchJson('/history/agents/live.json', signal);
+      const liveRaw = await fetchJson(historyUrl('history/agents/live.json'), signal);
       if (signal.aborted) return;
       const sessions = Array.isArray((liveRaw as { sessions?: unknown } | undefined)?.sessions)
         ? ((liveRaw as { sessions: LiveSession[] }).sessions.filter((s) => typeof s?.id === 'string' && SAFE_ID.test(s.id)))
@@ -121,11 +125,11 @@ export function useAgentFeed(pollMs = 2000): AgentFeed {
       const [worth, resultsRaw] = await Promise.all([
         Promise.all(
           sessions.map(async (session) => {
-            const text = await fetchText(`/history/agents/${session.id}.jsonl`, signal);
+            const text = await fetchText(historyUrl(`history/agents/${session.id}.jsonl`), signal);
             return [session.id, text ? parseNetWorthSamples(text) : []] as const;
           }),
         ),
-        fetchJson('/history/agents/results.json', signal),
+        fetchJson(historyUrl('history/agents/results.json'), signal),
       ]);
       if (signal.aborted) return;
       const worthByAgent: Record<string, readonly NetWorthSample[]> = Object.fromEntries(worth);

@@ -1,6 +1,7 @@
 /** Chart-tab data: polls the JSONL history served by the vite dev plugin. */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { historyUrl } from './config';
 import {
   type PoolSample,
   type TradeEvent,
@@ -35,8 +36,8 @@ export function useHistoryFeed(pollMs = 2000): HistoryFeed {
   const load = useCallback(async (signal: AbortSignal) => {
     try {
       const [poolText, tradesText] = await Promise.all([
-        fetchText('/history/pool.jsonl', signal),
-        fetchText('/history/trades.jsonl', signal),
+        fetchText(historyUrl('history/pool.jsonl'), signal),
+        fetchText(historyUrl('history/trades.jsonl'), signal),
       ]);
       if (signal.aborted) return;
       setFeed({
