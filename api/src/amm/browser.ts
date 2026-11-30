@@ -57,6 +57,53 @@ const BLOCKFROST_INDEXER_WS = 'wss://midnight-preprod.blockfrost.io/api/v0/ws';
 const PROOF_TIMEOUT_MS = 900_000;
 /** Fall back to the wallet-native prover only on fast failures (<10 s); slow failures would just repeat the same way after a second long wait. */
 const PROVE_FAST_FAIL_FALLBACK_MS = 10_000;
+/**
+ * Dust/fee balancing failures that resolve on their own: the wallet's dust
+ * tree only re-applies its dust events after each submit, so a just-submitted
+ * tx keeps the wallet's fee UTXOs locked until it lands (preprod.ts learned
+ * the same lesson on the serve path). Retried on a timer, never back-to-back.
+ */
+const BALANCE_BUSY_RE = /InsufficientFunds|Insufficient Funds|could not balance dust/i;
+/** Wallet-user rejections: no amount of retrying changes the answer. */
+const BALANCE_REJECTED_RE = /user rejected|UserRejected|rejected transaction/i;
+const BALANCE_RETRY_ATTEMPTS = 4;
+const BALANCE_RETRY_DELAY_MS = 15_000;
+
+const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Fetch fee/dust/tx health for the connected wallet.
+ */
+async function getWalletHealth(connected: ConnectedAPI): Promise<WalletHealth> {
+  try {
+    const unshieldedBalances = await connected.getUnshieldedBalances();
+    const unshielded: Record<string, string> = {};
+    for (const [tokenHex, amountBigInt] of Object.entries(unshieldedBalances)) {
+      unshielded[tokenHex] = String(amountBigInt.toString());
+    }
+    const dustInfo = await connected.getDustBalance();
+    const dustCapInfo = { cap: dustInfo.cap, balance: dustInfo.balance };
+    const txHistory = await connected.getTxHistory(0, 50);
+    const pendingTx = txHistory.filter((entry) => entry.txStatus.status === 'pending').length;
+    const totalTx = txHistory.length;
+    return {
+      unshielded,
+      dustBalance: dustInfo.balance.toString(),
+      dustCap: dustInfo.cap.toString(),
+      pendingTx,
+      totalTx,
+    };
+  } catch (err) {
+    console.warn('[amm:getWalletHealth] failed to fetch wallet health:', err);
+    return {
+      unshielded: {},
+      dustBalance: '0',
+      dustCap: '0',
+      pendingTx: 0,
+      totalTx: 0,
+    };
+  }
+}
 
 export const DEFAULT_NETWORK_ID = 'preprod';
 /** zk artifacts served from vite's publicDir (1am proof bundle output). */
@@ -97,6 +144,22 @@ export interface BrowserAmmOptions {
    * (http://127.0.0.1:6300, CORS-open) to dodge hosted 524 timeouts.
    */
   readonly proverServerUri?: string;
+  /**
+   * Submit-balance progress hook (dust-busy retries). `null` clears the
+   * message; non-null text describes why the wallet is still thinking.
+   */
+  readonly onBalanceStatus?: (message: string | null) => void;
+}
+
+export interface WalletHealth {
+  /** Unshielded token balances: token type (hex) → decimal string. */
+  readonly unshielded: Readonly<Record<string, string>>;
+  /** Dust available right now vs the cap the wallet's NIGHT could generate. */
+  readonly dustBalance: string;
+  readonly dustCap: string;
+  /** Wallet tx history snapshot: pending count (fee UTXOs locked by these!) and total. */
+  readonly pendingTx: number;
+  readonly totalTx: number;
 }
 
 export interface BrowserAmm {
@@ -108,6 +171,8 @@ export interface BrowserAmm {
   /** Network id the wallet actually reports via getConfiguration() (post-connect truth). */
   readonly walletNetworkId: string;
   readonly contractAddress: ContractAddress;
+  /** Fee/dust health readout for the connected wallet (explains "why can't I submit"). */
+  readonly walletHealth: () => Promise<WalletHealth>;
 }
 
 /** Scan window.midnight for connector APIs. Empty if no wallet injected yet. */
@@ -213,6 +278,7 @@ function resolveIndexerUris(
  * Call after `listWallets()` shows the target wallet (or pass walletKey).
  */
 export async function createBrowserAmm(options: BrowserAmmOptions): Promise<BrowserAmm> {
+  const { onBalanceStatus } = options;
   const networkId = options.networkId ?? DEFAULT_NETWORK_ID;
   setNetworkId(networkId);
 
@@ -307,20 +373,45 @@ export async function createBrowserAmm(options: BrowserAmmOptions): Promise<Brow
         // UNVERIFIED generic deserialize — works against the committed artifacts.
         return Transaction.deserialize('signature', 'proof', 'binding', fromHex(received.tx));
       };
-      try {
-        return await attempt();
-      } catch (err) {
-        const elapsedMs = Math.round(performance.now() - started);
-        console.error(`[amm] wallet.balanceUnsealedTransaction failed after ${elapsedMs}ms, retrying once`, err);
+      let lastErr: unknown;
+      for (let attemptNo = 1; attemptNo <= BALANCE_RETRY_ATTEMPTS; attemptNo++) {
         try {
-          return await attempt();
-        } catch (err2) {
-          const totalMs = Math.round(performance.now() - started);
-          throw new Error(`wallet.balanceUnsealedTransaction failed after ${totalMs}ms: ${describeWalletError(err2)}`, {
-            cause: err2,
-          });
+          const result = await attempt();
+          onBalanceStatus?.(null);
+          return result;
+        } catch (err) {
+          lastErr = err;
+          const elapsedMs = Math.round(performance.now() - started);
+          console.error(
+            `[amm] wallet.balanceUnsealedTransaction failed after ${elapsedMs}ms (attempt ${attemptNo}/${BALANCE_RETRY_ATTEMPTS})`,
+            err,
+          );
+          const rejected = BALANCE_REJECTED_RE.test(describeWalletError(err));
+          if (rejected) {
+            // The wallet popup was dismissed/expired — retrying would just
+            // re-prompt (each earlier retry cost the user another rejection).
+            onBalanceStatus?.(null);
+            throw new Error(
+              `wallet.balanceUnsealedTransaction failed after ${elapsedMs}ms: the wallet rejected the transaction prompt — open the wallet popup and approve the pending request, then retry (check for notification badges if no prompt is visible)`,
+              { cause: err },
+            );
+          }
+          if (!BALANCE_BUSY_RE.test(describeWalletError(err)) || attemptNo === BALANCE_RETRY_ATTEMPTS) break;
+          onBalanceStatus?.(
+            `wallet dust busy — retrying in ${BALANCE_RETRY_DELAY_MS / 1000}s (attempt ${attemptNo + 1}/${BALANCE_RETRY_ATTEMPTS})…`,
+          );
+          await sleepMs(BALANCE_RETRY_DELAY_MS);
         }
       }
+      const totalMs = Math.round(performance.now() - started);
+      const dustBusy = BALANCE_BUSY_RE.test(describeWalletError(lastErr));
+      onBalanceStatus?.(null);
+      const hint = dustBusy
+        ? ' — wallet dust unavailable: its fee coins are locked by a pending transaction (they free up ~1 min after it lands), the dust tree is re-syncing after an outage, or the wallet has no NIGHT to generate dust fees. Wait a minute, then retry'
+        : '';
+      throw new Error(`wallet.balanceUnsealedTransaction failed after ${totalMs}ms: ${describeWalletError(lastErr)}${hint}`, {
+        cause: lastErr,
+      });
     },
     async submitTx(tx: { serialize(): Uint8Array; identifiers(): string[] }): Promise<string> {
       const started = performance.now();
@@ -372,5 +463,6 @@ export async function createBrowserAmm(options: BrowserAmmOptions): Promise<Brow
     networkId,
     walletNetworkId,
     contractAddress: options.contractAddress,
-  };
+    walletHealth: async () => getWalletHealth(connected),
+  }
 }
