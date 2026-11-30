@@ -126,6 +126,267 @@ button.chip {
   color: var(--dim);
 }
 
+/* ── Top bar ─────────────────────────────────── */
+
+:root {
+  --accent-purple: #a855f7;
+  --accent-purple-deep: #7c3aed;
+  --header-grad: linear-gradient(120deg, rgba(59, 7, 100, 0.55), rgba(88, 28, 135, 0.28) 45%, rgba(0, 0, 0, 0.9)),
+    var(--bg);
+}
+
+.mnsx-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 22px;
+  border-bottom: 1px solid rgba(168, 85, 247, 0.28);
+  background: var(--header-grad);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+
+.brand-btn {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  padding: 2px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.brand-logo {
+  display: block;
+  filter: drop-shadow(0 0 14px rgba(168, 85, 247, 0.45));
+}
+
+.mnsx-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  justify-content: center;
+}
+
+.nav-group {
+  position: relative;
+}
+
+.nav-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text);
+  padding: 8px 13px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nav-trigger:not(:disabled):hover {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.08);
+}
+
+.nav-trigger.active {
+  color: var(--accent-purple);
+  background: rgba(168, 85, 247, 0.1);
+}
+
+.nav-trigger.active .nav-caret {
+  color: var(--accent-purple);
+}
+
+.nav-trigger:disabled {
+  color: var(--dim);
+  cursor: default;
+}
+
+.nav-caret {
+  font-size: 10px;
+  color: var(--dim);
+}
+
+.nav-dropdown {
+  position: absolute;
+  top: 108%;
+  left: 0;
+  min-width: 176px;
+  background: #150a24;
+  border: 1px solid rgba(168, 85, 247, 0.3);
+  border-radius: 14px;
+  padding: 6px;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 50;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  padding: 8px 11px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 14px;
+  text-align: left;
+}
+
+.nav-item:not(:disabled):hover {
+  background: rgba(168, 85, 247, 0.16);
+}
+
+.nav-item.current {
+  color: var(--accent-purple);
+}
+
+.nav-item:disabled {
+  color: var(--dim);
+  cursor: not-allowed;
+}
+
+.nav-hint {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.chip.btn-connect,
+button.nav-trigger.btn-connect {
+  background: linear-gradient(135deg, var(--accent-purple-deep), var(--accent-purple));
+  border-color: transparent;
+  color: #fff;
+  font-weight: 700;
+  gap: 8px;
+}
+
+.chip.btn-connect:hover {
+  filter: brightness(1.12);
+  border-color: transparent;
+}
+
+.nav-search {
+  color: var(--dim);
+}
+
+.nav-search:hover {
+  border-color: rgba(168, 85, 247, 0.5);
+  color: var(--text);
+}
+
+.kbd-hint {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--dim);
+  letter-spacing: 0.03em;
+}
+
+.chip-wallet {
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+/* ── command palette (Ctrl+K) ─────────────────────────────── */
+
+.palette-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(2, 0, 8, 0.62);
+  backdrop-filter: blur(3px);
+  z-index: 90;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 16vh;
+}
+
+.palette {
+  width: min(560px, 92vw);
+  background: #150a24;
+  border: 1px solid rgba(168, 85, 247, 0.35);
+  border-radius: 18px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+
+.palette-input {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid rgba(168, 85, 247, 0.25);
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  padding: 14px 18px;
+  outline: none;
+}
+
+.palette-input::placeholder {
+  color: var(--dim);
+}
+
+.palette-empty {
+  padding: 18px;
+  color: var(--dim);
+  font-size: 13.5px;
+}
+
+.palette-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  max-height: 44vh;
+  overflow: auto;
+}
+
+.palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.palette-item.active,
+.palette-item:hover {
+  background: rgba(168, 85, 247, 0.16);
+}
+
+.palette-hint {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.palette-foot {
+  display: flex;
+  gap: 16px;
+  padding: 9px 16px;
+  border-top: 1px solid rgba(168, 85, 247, 0.18);
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.palette-foot kbd {
+  font-family: inherit;
+  font-size: 11px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 5px;
+}
+
 /* ── network picker (connect screen) ─────────────────────────── */
 
 .network-picker {
@@ -188,6 +449,11 @@ button.chip {
 .dot-red {
   background: var(--red);
   box-shadow: 0 0 6px rgba(248, 113, 113, 0.7);
+}
+
+.dot-amber {
+  background: var(--amber);
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.7);
 }
 
 /* ── banners ────────────────────────────────────────────── */
