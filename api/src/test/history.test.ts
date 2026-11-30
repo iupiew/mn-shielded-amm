@@ -6,10 +6,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   PriceSampler,
   TradeJournal,
+  buildCandles,
+  buildPositionMarks,
+  chooseBucketSec,
   parsePoolSamples,
   parseTradeEvents,
   samplePrice,
   stateToSample,
+  type PoolSample,
+  type TradeEvent,
 } from '../amm/history.js';
 import { type PoolState } from '../amm/types.js';
 
@@ -155,5 +160,124 @@ describe('PriceSampler', () => {
     const sampler = new PriceSampler(source, { dir: tmpdir() });
     expect(typeof sampler.start).toBe('function');
     void firstValueFrom(source.state$());
+  });
+});
+
+describe('buildCandles', () => {
+  const sample = (ts: number, a: number, b: number): PoolSample => ({
+    ts,
+    reserveA: String(a),
+    reserveB: String(b),
+    lpSupply: '0',
+  });
+
+  it('buckets samples into OHLC with unix-second bucket starts', () => {
+    const base = 1_700_000_040_000; // aligned to a 60 s bucket
+    const candles = buildCandles(
+      [
+        sample(base + 1_000, 1_000, 2_000), // price 2 → open
+        sample(base + 2_000, 1_000, 3_000), // price 3 → high/close
+        sample(base + 3_000, 1_000, 1_500), // price 1.5 → low/close
+        sample(base + 61_000, 1_000, 2_500), // next bucket → separate candle
+      ],
+      60,
+    );
+    expect(candles).toHaveLength(2);
+    expect(candles[0]).toEqual({
+      time: base / 1000,
+      open: 2,
+      high: 3,
+      low: 1.5,
+      close: 1.5,
+      count: 3,
+    });
+    expect(candles[1]!.time).toBe(base / 1000 + 60);
+    expect(candles[1]!.open).toBe(2.5);
+  });
+
+  it('skips unpriced samples and tolerates out-of-order input', () => {
+    const base = 1_700_000_060_000;
+    const candles = buildCandles(
+      [sample(base + 5_000, 1_000, 3_000), sample(base, 0, 3_000), sample(base + 1_000, 1_000, 1_000)],
+      60,
+    );
+    expect(candles).toHaveLength(1);
+    expect(candles[0]!.open).toBe(1);
+    expect(candles[0]!.high).toBe(3);
+    expect(candles[0]!.close).toBe(3);
+    expect(candles[0]!.count).toBe(2);
+  });
+
+  it('rejects a non-positive bucket', () => {
+    expect(() => buildCandles([], 0)).toThrow(/bucketSec/);
+  });
+});
+
+describe('buildPositionMarks', () => {
+  const swap = (ts: number, agent: string, side: 'AtoB' | 'BtoA', price = 2, amountIn = '100'): TradeEvent => ({
+    ts,
+    agent,
+    kind: 'swap',
+    side,
+    amountIn,
+    amountOut: '100',
+    price,
+  });
+
+  it('first swap is an entry; an opposite-side swap exits the oldest leg', () => {
+    const marks = buildPositionMarks([
+      swap(1_000, 'alice', 'AtoB', 2.1),
+      swap(2_000, 'alice', 'BtoA', 2.4),
+    ]);
+    expect(marks.map((m) => m.leg)).toEqual(['entry', 'exit']);
+    expect(marks[1]!.price).toBe(2.4);
+  });
+
+  it('FIFO: an exit closes the oldest open leg, same-side swaps stack as entries', () => {
+    const marks = buildPositionMarks([
+      swap(1_000, 'alice', 'AtoB', 2.0),
+      swap(2_000, 'alice', 'AtoB', 2.1),
+      swap(3_000, 'alice', 'BtoA', 2.2),
+      swap(4_000, 'alice', 'BtoA', 2.3), // oldest open is still AtoB → exit
+      swap(5_000, 'alice', 'BtoA', 2.4), // queue empty → new entry
+    ]);
+    expect(marks.map((m) => [m.leg, m.swapSide])).toEqual([
+      ['entry', 'AtoB'],
+      ['entry', 'AtoB'],
+      ['exit', 'BtoA'],
+      ['exit', 'BtoA'],
+      ['entry', 'BtoA'],
+    ]);
+  });
+
+  it('keeps queues per agent and ignores non-swap/unpriced trades', () => {
+    const marks = buildPositionMarks([
+      swap(1_000, 'alice', 'AtoB'),
+      swap(2_000, 'bob', 'BtoA'),
+      { ts: 3_000, agent: 'alice', kind: 'faucet', price: 2 },
+      { ts: 4_000, agent: 'alice', kind: 'swap', side: 'BtoA', amountIn: 'x', price: Number.NaN },
+      swap(5_000, 'bob', 'AtoB'),
+      swap(6_000, 'alice', 'BtoA'),
+    ]);
+    expect(marks.map((m) => [m.agent, m.leg])).toEqual([
+      ['alice', 'entry'],
+      ['bob', 'entry'],
+      ['bob', 'exit'],
+      ['alice', 'exit'],
+    ]);
+  });
+
+  it('converts time to unix seconds', () => {
+    const marks = buildPositionMarks([swap(1_700_000_000_500, 'alice', 'AtoB')]);
+    expect(marks[0]!.time).toBe(1_700_000_000);
+  });
+});
+
+describe('chooseBucketSec', () => {
+  it('picks the smallest nice bucket that fits the target count', () => {
+    expect(chooseBucketSec(300, 240)).toBe(10); // 5 min span
+    expect(chooseBucketSec(3_600, 240)).toBe(30); // 1 h → 15 s needed → 30
+    expect(chooseBucketSec(24 * 3_600, 240)).toBe(600); // 24 h → 360 s needed → 600
+    expect(chooseBucketSec(30 * 24 * 3_600, 240)).toBe(21600); // 30 d → 3 h buckets
   });
 });
