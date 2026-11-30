@@ -1,0 +1,5 @@
+mn-shielded-amm
+Copyright 2026 iupiew
+
+Started from the create-mn-app scaffold (Midnight Foundation, Apache License 2.0).
+The AMM contract, API, CLI, MCP server, agents and UI are original work.
