@@ -640,3 +640,7 @@ pnpm --filter mn-amm-ui run dev        # dashboard on :3000
 Apache-2.0 — see [LICENSE](./LICENSE). Dependency licenses (and the few
 GPL-only transitive packages, never shipped to browsers) are inventoried in
 [`docs/dependencies.md`](./docs/dependencies.md).
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
